@@ -1,0 +1,37 @@
+print(path_join("a", "b", "..", "c.txt"));
+print(path_dirname("/a/b/c.txt"), path_basename("/a/b/c.txt"),
+      path_extname("/a/b/c.txt"));
+print(path_normalize("a/b/../c"), path_is_abs("/x"), path_is_abs("x"));
+print(sha256_hex("abc"));
+print(md5_hex("abc"));
+print(base64_encode("hello"), base64_decode("aGVsbG8="));
+print(url_encode("a b&c"), url_decode("a%20b%26c"));
+print(len(random_bytes(16)));
+
+let f1 = "/tmp/tinyjit_os_case_file";
+let f2 = "/tmp/tinyjit_os_case_file2";
+write_file(f1, "abc");
+append_file(f1, "def");
+print(read_file(f1));
+let st = file_stat(f1);
+print(st.size, st.is_file, st.is_dir);
+print(path_exists(f1));
+print(rename_file(f1, f2));
+print(list_dir("/tmp") != nil);
+print(remove_file(f2));
+
+env_set("TJ_OS_TEST", "xyz");
+print(env_get("TJ_OS_TEST"));
+let r = proc_run("/bin/sh",
+                 ["-c", "printf out; printf err >&2; exit 3"]);
+print(r.code, r.stdout, r.stderr, r.timed_out);
+let t = proc_run("/bin/sh", ["-c", "sleep 2"], 50);
+print(t.code, t.timed_out);
+let h = proc_start("cat");
+print(fd_write(h["in"], "pipe"));
+print(fd_close(h["in"]));
+print(proc_wait_handle(h));
+print(h.stdout, h.code);
+let d = proc_run("pwd", {cwd: "/tmp"});
+print(len(d.stdout) > 0, d.code);
+print(getpid() > 0, sleep_ms(1) == nil, now_ms() > 1000000000i64);

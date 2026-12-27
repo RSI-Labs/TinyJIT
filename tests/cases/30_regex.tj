@@ -1,0 +1,8 @@
+let re = /^a+b$/i;
+print(re, typeof(re), regex_match(re, "AAb"));
+print(regex_match("a+b", "ab"), regex_search(/b+/, "abbb"));
+print(regex_find(/[0-9]+/, "x123y"), regex_index(/world/, "hello world"));
+print(regex_replace(/([a-z]+)([0-9]+)/g, "a1 b22", "$2:$1"));
+print(regex_replace(/o/, "foo", "0"));
+print(regex_split(/,+/, "a,,b,c"));
+print(8 / 2);

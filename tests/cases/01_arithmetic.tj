@@ -1,0 +1,19 @@
+// Integer arithmetic, comparisons, truthiness, short-circuit logic and strings.
+print(1 + 2 * 3, (1 + 2) * 3, 10 / 3, -10 / 3, 10 / -3, -10 / -3);
+print(10 % 3, -10 % 3, 10 % -3, -10 % -3);
+print(268435455, -268435456, 2 * 3 - 4 / 2);
+print(1 < 2, 2 <= 2, 3 > 4, 4 >= 4, 1 == 1, 1 != 2, "a" == "a", "a" != "b");
+print(!nil, !false, !true, !0, !"", !![], !{});
+print(false && (1 / 0 == 0), true || (1 / 0 == 0));
+
+let calls = [0];
+fn side(a) {
+  a[0] = a[0] + 1;
+  return true;
+}
+print(false && side(calls), calls[0]);
+print(true || side(calls), calls[0]);
+print(true && side(calls), calls[0]);
+print(false || side(calls), calls[0]);
+
+print("ab" + "cd", len("ab" + "cd"), "a\nb" == "a\nb", "A\x42" == "AB", len("x\0y"));

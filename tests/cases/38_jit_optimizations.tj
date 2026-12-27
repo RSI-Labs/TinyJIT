@@ -1,0 +1,98 @@
+fn helper(x) {
+  return x * 2 + 1;
+}
+
+fn obj_bench(n) {
+  let o1 = {a: 1, b: 2, c: 3, d: 4};
+  let o2 = {a: 10, b: 20, c: 30};
+  let o3 = {a: 5, b: 6};
+  let o4 = {a: 7};
+  let s = 0;
+  let i = 0;
+  while (i < n) {
+    o1.a = o1.a + 1;
+    o1.b = o1.b + 1;
+    o1.c = o1.c + 1;
+    o1.d = o1.d + 1;
+    o2.c = o2.c + 1;
+    o2.b = o2.b + 1;
+    o3.b = o3.b + 1;
+    o4.a = o4.a + 1;
+    s = s + o1.a + o1.b + o1.c + o1.d +
+        o2.a + o2.b + o2.c + o3.a + o3.b + o4.a;
+    i = i + 1;
+  }
+  return s;
+}
+
+fn index_bench(n) {
+  let normal = array(16, 1);
+  let bytes = byte_array(16);
+  let s = 0;
+  let i = 0;
+  let j = 0;
+  while (i < n) {
+    normal[j] = (normal[j] + helper(i % 5)) % 1000;
+    bytes[j] = bytes[j] + 1;
+    s = s + normal[j] + bytes[j] + len(normal) + len(bytes);
+    j = j + 1;
+    if (j == 16) {
+      j = 0;
+    }
+    if (!(i % 2 == 0)) {
+      s = s + 1;
+    }
+    i = i + 1;
+  }
+  return s;
+}
+
+module M {
+  let base = 2;
+  fn add(x) {
+    return x + base;
+  }
+}
+
+fn default_fn(x, y = 3) {
+  return x * y;
+}
+
+fn rest_fn(a, ...xs) {
+  let s = a;
+  foreach (v in xs) {
+    s = s + v;
+  }
+  return s;
+}
+
+fn make_adder(n) {
+  return fn(x) { return x + n; };
+}
+
+class Counter {
+  value: int = 0;
+  fn init(v: int = 0): int {
+    this.value = v;
+    return v;
+  }
+  fn inc(by: int = 1): int {
+    this.value = this.value + by;
+    return this.value;
+  }
+}
+
+fn misc_bench(n) {
+  let add = make_adder(5);
+  let s = 0;
+  let i = 0;
+  while (i < n) {
+    let c = Counter(i);
+    s = s + M.add(i) + default_fn(i) + rest_fn(i, 1, 2) +
+        add(i) + c.inc();
+    i = i + 1;
+  }
+  return s;
+}
+
+print(obj_bench(200), index_bench(500), misc_bench(300));

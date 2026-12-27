@@ -1,0 +1,7 @@
+/^a+b$/i regex true
+true true
+123 6
+1:a 22:b
+f0o
+["a", "b", "c"]
+4

@@ -1,0 +1,35 @@
+// Explicit fixed-width integer and IEEE-754 floating-point types.
+print(typeof(1), typeof(127i8), typeof(-128i8), typeof(255u8), typeof(-32768i16), typeof(65535u16));
+print(typeof(2147483647i32), typeof(-2147483648i32), typeof(4294967295u32));
+print(typeof(9223372036854775807i64), typeof(-9223372036854775808i64), typeof(18446744073709551615u64));
+print(typeof(3.14), typeof(3.14f32), typeof(3f64), typeof(1e3));
+
+print(127i8, -128i8, 255u8, 65535u16);
+print(2147483647i32, -2147483648i32, 4294967295u32);
+print(9223372036854775807i64, -9223372036854775808i64, 18446744073709551615u64);
+print(0.1, 0.1 + 0.2, 3.5f32, -0.0, f64(1) / f64(0), f64(0) / f64(0));
+
+print(i8(100) + i8(20), typeof(i8(100) + i8(20)));
+print(i8(100) + i16(20), typeof(i8(100) + i16(20)));
+print(u8(200) + i8(-50), typeof(u8(200) + i8(-50)));
+print(u16(1) + i8(-2), typeof(u16(1) + i8(-2)));
+print(u32(1) + i16(-2), typeof(u32(1) + i16(-2)));
+print(i32(5) + f32(0.5), typeof(i32(5) + f32(0.5)));
+print(f32(1.5) + f64(0.25), typeof(f32(1.5) + f64(0.25)));
+
+print(9007199254740993i64 == 9007199254740993u64, u64(1) == i64(1));
+print(18446744073709551615u64 > 9223372036854775807i64);
+print(i64(-5) / i64(2), i64(-5) % i64(2), u64(18446744073709551615) / u64(3));
+print(-255u8, typeof(-255u8), -65535u16, typeof(-65535u16), -4294967295u32, typeof(-4294967295u32));
+print(i32(3.9), u8(255.9), i64(-3.9), f64(3), f32(0.1));
+
+let a = [10, 20, 30];
+print(a[1i8], a[2u16], a[0i32], a[1i64], a[2u64]);
+let s = i64(9000000000);
+s = s + 1i64;
+print(s, typeof(s), str(3.14), str(3.14f32), str(18446744073709551615u64));
+
+let b = array(i8(3), 7i64);
+print(len(b), b[2i32], typeof(b[0]));
+print(char_code("abc", u8(1)), str_slice("abcdef", i16(2), i32(3)), str_find("abcabc", "bc", u8(1)));
+print(sqrt(9), typeof(sqrt(9)), sqrt(2.25f32), typeof(sqrt(2.25f32)));

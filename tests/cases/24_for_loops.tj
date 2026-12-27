@@ -1,0 +1,27 @@
+let out = [];
+for (let i = 0; i < 10; i = i + 1) {
+  if (i == 2) { continue; }
+  if (i == 7) { break; }
+  out = append(out, i);
+}
+print(out);
+foreach (let x in [10, 20, 30]) {
+  print(x);
+}
+let s = "";
+foreach (ch in "abc") {
+  s = s + ch + "-";
+}
+print(s);
+for (let x in [1, 2, 3]) {
+  if (x == 2) { continue; }
+  print(x);
+}
+let i = 0;
+while (i < 5) {
+  i = i + 1;
+  if (i % 2 == 0) { continue; }
+  if (i == 5) { break; }
+  print(i);
+}
+print(seq_get([4, 5], 1), seq_get("xyz", 2));

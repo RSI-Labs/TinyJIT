@@ -1,0 +1,12 @@
+import "sub/helper.tj" as H;
+export let base = 10;
+export fn add(a, b) {
+  return a + b + base;
+}
+export fn extra(x) {
+  return H.triple(x);
+}
+export struct Pair {
+  x: int;
+  y: int;
+}

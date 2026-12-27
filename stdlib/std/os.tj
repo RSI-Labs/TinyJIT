@@ -1,0 +1,107 @@
+export fn getenv(name) {
+  return env_get(name);
+}
+
+export fn setenv(name, value) {
+  return env_set(name, value);
+}
+
+export fn env() {
+  return env_all();
+}
+
+export fn cwd() {
+  return getcwd();
+}
+
+export fn chdir(path) {
+  return chdir(path);
+}
+
+export fn pid() {
+  return getpid();
+}
+
+export fn platform() {
+  return platform();
+}
+
+export fn run(command) {
+  return proc_run(command);
+}
+
+export fn run_args(program, args) {
+  return proc_run(program, args);
+}
+
+export fn run_full(program, args, options) {
+  return proc_run(program, args, options);
+}
+
+export fn start(command) {
+  return proc_start(command);
+}
+
+export fn start_args(program, args) {
+  return proc_start(program, args);
+}
+
+export fn wait(handle, timeout_ms = 30000) {
+  return proc_wait_handle(handle, timeout_ms);
+}
+
+export fn kill(handle, signal = 15) {
+  return proc_kill_handle(handle, signal);
+}
+
+export fn sleep(ms) {
+  return sleep_ms(ms);
+}
+
+export fn fd_read(fd, max_bytes = 4096) {
+  return fd_read(fd, max_bytes);
+}
+
+export fn fd_write(fd, data) {
+  return fd_write(fd, data);
+}
+
+export fn fd_close(fd) {
+  return fd_close(fd);
+}
+
+export fn env_get(name) {
+  return env_get(name);
+}
+
+export fn env_set(name, value) {
+  return env_set(name, value);
+}
+
+export fn env_all() {
+  return env_all();
+}
+
+export fn getcwd() {
+  return getcwd();
+}
+
+export fn getpid() {
+  return getpid();
+}
+
+export fn proc_run(...args) {
+  return proc_run(...args);
+}
+
+export fn proc_start(...args) {
+  return proc_start(...args);
+}
+
+export fn proc_wait_handle(...args) {
+  return proc_wait_handle(...args);
+}
+
+export fn proc_kill_handle(...args) {
+  return proc_kill_handle(...args);
+}

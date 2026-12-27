@@ -1,0 +1,1 @@
+typed array loop specialization for i32/u32/f32 must compile

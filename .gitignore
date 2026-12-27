@@ -1,0 +1,22 @@
+# Build output
+*.o
+*.so
+*.dylib
+tj
+tinyjit-ipc-cli
+tests/test_module_cache
+*.dSYM/
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Editor / OS
+.DS_Store
+*.swp
+*.swo
+
+# Runtime state / temporary build output
+temp/build/
+temp/state.txt
+*.sock

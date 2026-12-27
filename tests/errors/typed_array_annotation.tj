@@ -1,0 +1,1 @@
+let a: u8_array = u16_array(2);

@@ -1,0 +1,38 @@
+// Blocks, shadowing, else-if, nested loops and locals scoped per iteration.
+let x = 1;
+{
+  let x = 2;
+  print("inner", x);
+  {
+    let x = 3;
+    print("deep", x);
+  }
+  print("back", x);
+}
+print("outer", x);
+
+let i = 0;
+while (i < 7) {
+  let y = i * 2;
+  if (y % 4 == 0) {
+    print(y);
+  } else if (y == 6) {
+    print("six");
+  } else {
+    print(-y);
+  }
+  i = i + 1;
+}
+
+let n = 0;
+let total = 0;
+while (n < 4) {
+  let j = 0;
+  while (j < 3) {
+    let v = n * 10 + j;
+    total = total + v;
+    j = j + 1;
+  }
+  n = n + 1;
+}
+print(total);

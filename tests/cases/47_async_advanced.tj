@@ -1,0 +1,86 @@
+// Nested async calls, async methods/closures/modules, cancellation cascade,
+// task type annotations and nested event-loop draining.
+module AsyncMath {
+  async fn double(x) {
+    await sleep_async(2);
+    return x * 2;
+  }
+}
+
+class Worker {
+  async compute(x) {
+    await sleep_async(2);
+    return x + 1;
+  }
+}
+
+async fn leaf(ms, v) {
+  await sleep_async(ms);
+  return v;
+}
+
+async fn parent(v) {
+  let a = leaf(30, v);
+  let b = leaf(30, v + 1);
+  return (await a) + (await b);
+}
+
+let t0 = monotonic_ms();
+let p = parent(10);
+print(await p, monotonic_ms() - t0 < 1000);
+
+let lam = async fn(x) {
+  await sleep_async(2);
+  return x * 3;
+};
+let lt: task<int> = lam(7);
+print(await lt);
+
+print(await AsyncMath.double(11));
+let worker = new Worker();
+print(await worker.compute(41));
+
+async fn rec(n) {
+  if (n <= 0) { return 0; }
+  await sleep_async(1);
+  return 1 + await rec(n - 1);
+}
+print(await rec(5));
+
+async fn inner_hang() {
+  await sleep_async(5000);
+  return 1;
+}
+async fn outer_hang() {
+  return await inner_hang();
+}
+try {
+  await_timeout(outer_hang(), 10);
+  print("bad");
+} catch (e) {
+  print("timeout", e);
+}
+print(async_pending());
+
+async fn child_timer(out) {
+  sleep_async(5);
+  out[0] = out[0] + 1;
+  return out[0];
+}
+async fn runner() {
+  let out = [0];
+  let a = child_timer(out);
+  let b = child_timer(out);
+  let r = await_all([a, b]);
+  return [r[0], r[1], out[0]];
+}
+print(await runner());
+
+async fn loop_runner() {
+  let out = [0];
+  child_timer(out);
+  child_timer(out);
+  let n = run_event_loop();
+  return [n, out[0]];
+}
+print(await loop_runner());

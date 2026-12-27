@@ -1,0 +1,12 @@
+fn rd(p: raw_ptr<int>, i: int): int {
+  return p[i];
+}
+let a = raw_alloc<int>(2);
+a[0] = 7;
+let r = 0;
+let k = 0;
+while (k < 5) {
+  r = rd(raw_ptr_of(a), 0);
+  k = k + 1;
+}
+print(rd(raw_null<int>(), 0));

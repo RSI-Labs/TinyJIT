@@ -1,0 +1,27 @@
+export fn new_map(...entries) {
+  return map(...entries);
+}
+
+export fn set(target, key, value) {
+  return map_set(target, key, value);
+}
+
+export fn get(target, key) {
+  return map_get(target, key);
+}
+
+export fn has(target, key) {
+  return map_has(target, key);
+}
+
+export fn remove(target, key) {
+  return map_delete(target, key);
+}
+
+export fn keys(target) {
+  return map_keys(target);
+}
+
+export fn values(target) {
+  return map_values(target);
+}

@@ -1,0 +1,63 @@
+// Build the C shared library first (from the repository root):
+//   cc -shared -fPIC -O3 -o examples/libffi_compute.so examples/ffi_compute.c
+// Then run:
+//   ./tj examples/ffi_compute.tj
+//   ./tj --jit-threshold 4 examples/ffi_compute.tj
+
+extern fn tj_ffi_sum_squares(n: i32): i64 from "./examples/libffi_compute.so";
+extern fn tj_ffi_fib(n: i32): i64 from "./examples/libffi_compute.so";
+extern fn tj_ffi_pi_approx(n: i32): f64 from "./examples/libffi_compute.so";
+
+fn tj_sum_squares(n: int): i64 {
+  let i: i64 = 1i64;
+  let limit: i64 = i64(n);
+  let sum: i64 = 0i64;
+  while (i <= limit) {
+    sum = sum + i * i;
+    i = i + 1i64;
+  }
+  return sum;
+}
+
+fn tj_fib(n: int): i64 {
+  let a: i64 = 0i64;
+  let b: i64 = 1i64;
+  let i: int = 0;
+  while (i < n) {
+    let next: i64 = a + b;
+    a = b;
+    b = next;
+    i = i + 1;
+  }
+  return a;
+}
+
+fn jit_loop_calling_ffi(n: int, times: int): i64 {
+  let total: i64 = 0i64;
+  let i: int = 0;
+  while (i < times) {
+    total = total + tj_ffi_sum_squares(i32(n));
+    i = i + 1;
+  }
+  return total;
+}
+
+let n: int = 100000;
+let c_squares: i64 = tj_ffi_sum_squares(i32(n));
+let tj_squares: i64 = tj_sum_squares(n);
+print("sum_squares C:", c_squares);
+print("sum_squares TinyJIT:", tj_squares);
+print("sum_squares equal:", c_squares == tj_squares);
+
+let c_fib: i64 = tj_ffi_fib(50i32);
+let tj_fib_value: i64 = tj_fib(50);
+print("fib50 C:", c_fib, "TinyJIT:", tj_fib_value,
+      "equal:", c_fib == tj_fib_value);
+
+let pi: f64 = tj_ffi_pi_approx(1000000i32);
+print("pi approx:", pi);
+print("pi close:", fabs(pi - 3.141592653589793) < 0.001);
+
+let loop_result: i64 = jit_loop_calling_ffi(1000, 100);
+let loop_expected: i64 = tj_ffi_sum_squares(1000i32) * 100i64;
+print("JIT loop calling C equal:", loop_result == loop_expected);

@@ -1,0 +1,13 @@
+// Signed multiplication fast path must use a full 64-bit product so values
+// that wrap modulo 2^32 (like 65536 * 65536) cannot masquerade as valid int29.
+fn mul(a, b) {
+  return a * b;
+}
+
+let i = 0;
+let s = 0;
+while (i < 20) {
+  s = s + mul(i - 10, i - 5);
+  i = i + 1;
+}
+print(s, mul(16384, 16383), mul(-16384, 16384), mul(0, 65536), mul(-1, -1));

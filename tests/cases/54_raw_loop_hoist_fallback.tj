@@ -1,0 +1,47 @@
+// Raw loop specialization with raw_ptr receiver and entry-hoist fallback when
+// the dynamic raw kind differs from the warmed feedback.
+
+fn loop_ptr(n: int): int {
+  let a: raw_slice<int> = raw_alloc<int>(n);
+  let p: raw_ptr<int> = raw_ptr_of(a);
+  let i = 0;
+  while (i < n) {
+    p[i] = i * 2 - 3;
+    i = i + 1;
+  }
+  let s = 0;
+  i = 0;
+  while (i < n) {
+    s = s + p[i];
+    i = i + 1;
+  }
+  print(a[0], a[n - 1], s);
+  raw_free_memory(a);
+  return s;
+}
+
+fn read_at(x: any, i: int): any {
+  return x[i];
+}
+
+let total = 0;
+let rep = 0;
+while (rep < 6) {
+  total = total + loop_ptr(8);
+  rep = rep + 1;
+}
+
+let wi: raw_slice<int> = raw_alloc<int>(2);
+wi[0] = 123;
+let bi: raw_slice<i8> = raw_alloc<i8>(2);
+bi[0] = i8(-7);
+let r = 0;
+let k = 0;
+while (k < 6) {
+  r = read_at(raw_ptr_of(wi), 1);
+  k = k + 1;
+}
+print(r, read_at(wi, 0), read_at(raw_ptr_of(bi), 0));
+raw_free_memory(wi);
+raw_free_memory(bi);
+print(total);

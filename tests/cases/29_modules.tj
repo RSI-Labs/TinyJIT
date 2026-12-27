@@ -1,0 +1,34 @@
+module Math {
+  let base: int = 10;
+  fn add(a: int, b: int = 2): int {
+    return a + b + base;
+  }
+  fn set_base(v: int) {
+    base = v;
+  }
+  namespace Deep {
+    fn square(x: int): int { return x * x; }
+  }
+}
+print(Math.add(1), Math.add(1, 3));
+Math.set_base(20);
+print(Math.add(0));
+print(Math.Deep.square(6));
+fn outside(): int {
+  return Math.add(1);
+}
+print(outside());
+module Shapes {
+  let scale: int = 2;
+  class Box {
+    v: int;
+    fn init(x: int = 1): int {
+      this.v = x * scale;
+      return this.v;
+    }
+    fn get(): int { return this.v + scale; }
+  }
+}
+let b = Shapes.Box(5);
+let bt: Shapes.Box = b;
+print(bt.v, b.get());

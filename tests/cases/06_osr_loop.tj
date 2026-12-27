@@ -1,0 +1,32 @@
+// A long-running top-level loop and loop-bearing functions should compile and
+// enter through OSR / normal JIT entries without changing results.
+fn sum_loop(n) {
+  let i = 0;
+  let s = 0;
+  while (i < n) {
+    let k = i % 7;
+    if (k == 0) {
+      s = s + i;
+    } else {
+      s = s - k;
+    }
+    i = i + 1;
+  }
+  return s;
+}
+
+let total = 0;
+let i = 0;
+while (i < 20) {
+  total = total + sum_loop(i * 5);
+  i = i + 1;
+}
+print(total);
+
+let j = 0;
+let x = 1;
+while (j < 10000) {
+  x = (x * 3 + j) % 1000003;
+  j = j + 1;
+}
+print(x);

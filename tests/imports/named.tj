@@ -1,0 +1,5 @@
+import { add, base } from "lib.tj";
+import * as H from "sub/helper.tj";
+let lib2 = import("lib.tj");
+let lib3 = import("sub/helper.tj");
+print(add(1, 2), base, H.triple(4), lib2.extra(2), lib3.triple(5));

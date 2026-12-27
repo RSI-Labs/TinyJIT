@@ -1,0 +1,23 @@
+fn startup_task() {
+  let plat = platform();
+  let dash = str_find(plat, "-", 0);
+  if (dash >= 0) {
+    plat = str_slice(plat, 0, dash);
+  }
+  let data = read_file("/etc/hosts");
+  let n = len(data);
+  let b0 = 0;
+  let bm = 0;
+  let bl = 0;
+  if (n > 0) {
+    b0 = char_code(data, 0);
+    bm = char_code(data, n / 2);
+    bl = char_code(data, n - 1);
+  }
+  assert(getpid() > 0);
+  print(plat);
+  print(getcwd());
+  print(n, b0, bm, bl);
+}
+
+startup_task();

@@ -1,0 +1,23 @@
+export fn get(url) {
+  return http_get(url);
+}
+
+export fn get_timeout(url, timeout_ms) {
+  return http_get(url, timeout_ms);
+}
+
+export fn post(url, body) {
+  return http_post(url, body);
+}
+
+export fn post_timeout(url, body, timeout_ms) {
+  return http_post(url, body, timeout_ms);
+}
+
+export fn http_get(...args) {
+  return http_get(...args);
+}
+
+export fn http_post(...args) {
+  return http_post(...args);
+}

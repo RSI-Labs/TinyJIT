@@ -1,0 +1,164 @@
+// Event-driven process capture, pthread completion wakeups, and async
+// mutex/cond waiting (no busy polling in the main VM event loop).
+
+pthread fn pt_worker(flag) {
+  while (atomic_load(flag) == 0) {
+    pthread_sleep_ms(1);
+  }
+  return 7;
+}
+
+async fn pt_wait(h, flag, out) {
+  let setter = (async fn(f) {
+    await sleep_async(10);
+    atomic_store(f, 1);
+    return 42;
+  })(flag);
+  let r = await h;
+  let s = await setter;
+  out[0] = s;
+  return r;
+}
+
+let flag = atomic(0);
+let out = [0];
+let ph = pt_worker(flag);
+print(await pt_wait(ph, flag, out), out[0]);
+
+let p1 = "/tmp/tinyjit_async_p1_" + str(getpid()) + "_" +
+         str(random(1000000));
+async fn proc_runner(path) {
+  let setter = (async fn(p) {
+    await sleep_async(10);
+    write_file(p, "x");
+    return 5;
+  })(path);
+  let cmd = "while [ ! -f " + path +
+            " ]; do sleep 0.01; done; printf ok";
+  let r = proc_run(cmd, 2000);
+  let s = await setter;
+  return [r.code, r.stdout, r.timed_out, s];
+}
+print(await proc_runner(p1));
+remove_file(p1);
+
+let p2 = "/tmp/tinyjit_async_p2_" + str(getpid()) + "_" +
+         str(random(1000000));
+async fn proc_handle(path) {
+  let cmd = "while [ ! -f " + path +
+            " ]; do sleep 0.01; done; printf hi";
+  let h = proc_start(cmd);
+  let setter = (async fn(p) {
+    await sleep_async(10);
+    write_file(p, "y");
+    return 6;
+  })(path);
+  let code = proc_wait_handle(h, 2000);
+  let s = await setter;
+  return [code, h.stdout, h.timed_out, s];
+}
+print(await proc_handle(p2));
+remove_file(p2);
+
+async fn cancel_proc() {
+  return proc_run("sleep 5");
+}
+let cp = cancel_proc();
+sleep_async(20);
+print(task_cancel(cp), task_done(cp), async_pending());
+
+pthread fn mutex_holder(mu, acquired, release) {
+  mutex_lock(mu);
+  atomic_store(acquired, 1);
+  while (atomic_load(release) == 0) {
+    pthread_sleep_ms(1);
+  }
+  mutex_unlock(mu);
+  return 5;
+}
+
+async fn mutex_wait(mu, acquired, release, out) {
+  while (atomic_load(acquired) == 0) {
+    await sleep_async(1);
+  }
+  let setter = (async fn(rel, o) {
+    await sleep_async(10);
+    o[0] = 1;
+    atomic_store(rel, 1);
+    return 9;
+  })(release, out);
+  mutex_lock_async(mu);
+  mutex_unlock(mu);
+  let s = await setter;
+  return [s, out[0]];
+}
+
+let mu = mutex();
+let acquired = atomic(0);
+let release = atomic(0);
+let mout = [0];
+let mh = mutex_holder(mu, acquired, release);
+print(await mutex_wait(mu, acquired, release, mout));
+print(join(mh));
+
+pthread fn cond_holder(mu, cv, go) {
+  while (atomic_load(go) == 0) {
+    pthread_sleep_ms(1);
+  }
+  mutex_lock(mu);
+  cond_signal(cv);
+  mutex_unlock(mu);
+  return 6;
+}
+
+async fn cond_waiter(mu, cv, go) {
+  let setter = (async fn(g) {
+    await sleep_async(10);
+    atomic_store(g, 1);
+    return 8;
+  })(go);
+  mutex_lock(mu);
+  cond_wait_async(cv, mu);
+  mutex_unlock(mu);
+  return await setter;
+}
+
+let cgo = atomic(0);
+let cv = cond();
+let ch = cond_holder(mu, cv, cgo);
+print(await cond_waiter(mu, cv, cgo));
+print(join(ch));
+
+pthread fn cond_broadcaster(mu, cv, go) {
+  while (atomic_load(go) == 0) {
+    pthread_sleep_ms(1);
+  }
+  mutex_lock(mu);
+  cond_broadcast(cv);
+  mutex_unlock(mu);
+  return 7;
+}
+
+async fn broadcast_waiter(mu, cv, out) {
+  mutex_lock(mu);
+  cond_wait(cv, mu);
+  mutex_unlock(mu);
+  out[0] = out[0] + 1;
+  return out[0];
+}
+
+let bcv = cond();
+let bgo = atomic(0);
+let bout = [0];
+let bh = cond_broadcaster(mu, bcv, bgo);
+let ba = broadcast_waiter(mu, bcv, bout);
+let bb = broadcast_waiter(mu, bcv, bout);
+async fn trigger_bcast(g) {
+  await sleep_async(20);
+  atomic_store(g, 1);
+  return 0;
+}
+let bt = trigger_bcast(bgo);
+let brs = await_all([ba, bb, bt]);
+print(bout[0]);
+print(join(bh));

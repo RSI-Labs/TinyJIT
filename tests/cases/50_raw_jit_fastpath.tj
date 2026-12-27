@@ -1,0 +1,143 @@
+// Exercise JIT inline raw_ptr/raw_slice GETIDX/SETIDX fast paths for the
+// inline small-int element kinds (int/i8/i16/u8/u16), including negative
+// values and cold-helper fallbacks for negative/wide indices.
+
+fn exercise_int(n: int): int {
+  let a: raw_slice<int> = raw_alloc<int>(n);
+  let p: raw_ptr<int> = raw_ptr_of(a);
+  let i = 0;
+  while (i < n) {
+    p[i] = i * 7 - 20;
+    i = i + 1;
+  }
+  let sum = 0;
+  i = 0;
+  while (i < n) {
+    a[i] = p[i] + 100;
+    sum = sum + a[i];
+    i = i + 1;
+  }
+  let mid: raw_ptr<int> = raw_ptr_of(a) + 2;
+  let neg_ok = mid[-1] == a[1];
+  let wide_idx: u64 = 3u64;
+  let wide_ok = a[wide_idx] == p[3];
+  print(a[0], a[n - 1], neg_ok, wide_ok, sum);
+  raw_free_memory(a);
+  return sum;
+}
+
+fn exercise_i8(n: int): int {
+  let src: raw_slice<i8> = raw_alloc<i8>(n);
+  let dst: raw_slice<i8> = raw_alloc<i8>(n);
+  let i = 0;
+  while (i < n) {
+    src[i] = i8(i * 31 - 100);
+    i = i + 1;
+  }
+  let p: raw_ptr<i8> = raw_ptr_of(dst);
+  i = 0;
+  while (i < n) {
+    p[n - 1 - i] = src[i];
+    i = i + 1;
+  }
+  let sum = 0;
+  i = 0;
+  while (i < n) {
+    sum = sum + p[i];
+    i = i + 1;
+  }
+  print(src[0], src[n - 1], dst[0], dst[n - 1], sum);
+  raw_free_memory(src);
+  raw_free_memory(dst);
+  return sum;
+}
+
+fn exercise_i16(n: int): int {
+  let src: raw_slice<i16> = raw_alloc<i16>(n);
+  let dst: raw_slice<i16> = raw_alloc<i16>(n);
+  let i = 0;
+  while (i < n) {
+    src[i] = i16(i * 5000 - 17000);
+    i = i + 1;
+  }
+  let p: raw_ptr<i16> = raw_ptr_of(dst);
+  i = 0;
+  while (i < n) {
+    p[n - 1 - i] = src[i];
+    i = i + 1;
+  }
+  let sum = 0;
+  i = 0;
+  while (i < n) {
+    sum = sum + p[i];
+    i = i + 1;
+  }
+  print(src[0], src[n - 1], dst[0], dst[n - 1], sum);
+  raw_free_memory(src);
+  raw_free_memory(dst);
+  return sum;
+}
+
+fn exercise_u8(n: int): int {
+  let src: raw_slice<u8> = raw_alloc<u8>(n);
+  let dst: raw_slice<u8> = raw_alloc<u8>(n);
+  let i = 0;
+  while (i < n) {
+    src[i] = u8(i * 31);
+    i = i + 1;
+  }
+  let p: raw_ptr<u8> = raw_ptr_of(dst);
+  i = 0;
+  while (i < n) {
+    p[n - 1 - i] = src[i];
+    i = i + 1;
+  }
+  let sum = 0;
+  i = 0;
+  while (i < n) {
+    sum = sum + p[i];
+    i = i + 1;
+  }
+  print(src[0], src[n - 1], dst[0], dst[n - 1], sum);
+  raw_free_memory(src);
+  raw_free_memory(dst);
+  return sum;
+}
+
+fn exercise_u16(n: int): int {
+  let src: raw_slice<u16> = raw_alloc<u16>(n);
+  let dst: raw_slice<u16> = raw_alloc<u16>(n);
+  let i = 0;
+  while (i < n) {
+    src[i] = u16(i * 9000 + 100);
+    i = i + 1;
+  }
+  let p: raw_ptr<u16> = raw_ptr_of(dst);
+  i = 0;
+  while (i < n) {
+    p[n - 1 - i] = src[i];
+    i = i + 1;
+  }
+  let sum = 0;
+  i = 0;
+  while (i < n) {
+    sum = sum + p[i];
+    i = i + 1;
+  }
+  print(src[0], src[n - 1], dst[0], dst[n - 1], sum);
+  raw_free_memory(src);
+  raw_free_memory(dst);
+  return sum;
+}
+
+let total = 0;
+let rep = 0;
+while (rep < 5) {
+  total = total + exercise_int(8);
+  total = total + exercise_i8(8);
+  total = total + exercise_i16(8);
+  total = total + exercise_u8(8);
+  total = total + exercise_u16(8);
+  rep = rep + 1;
+}
+print(total);

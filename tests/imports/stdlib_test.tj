@@ -1,0 +1,10 @@
+import { join, basename } from "std/path";
+import * as Crypto from "std/crypto";
+import * as FS from "std/fs";
+let J = import("std/json");
+print(join("x", "y", "z.txt"), basename("/a/b"));
+print(Crypto.base64_encode("hi"));
+print(J.stringify(map("ok", true)));
+FS.write("/tmp/tinyjit_std_fs_test", "data");
+print(FS.stat("/tmp/tinyjit_std_fs_test").size);
+FS.remove("/tmp/tinyjit_std_fs_test");

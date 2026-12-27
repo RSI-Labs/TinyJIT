@@ -1,0 +1,2 @@
+let x = 1e20;
+print(i32(x));

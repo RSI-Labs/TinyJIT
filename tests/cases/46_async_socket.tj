@@ -1,0 +1,28 @@
+// Async-aware socket builtins suspend the current task until readiness.
+async fn server(lfd) {
+  let cfd = sock_accept(lfd);
+  let msg = sock_read(cfd);
+  sock_write(cfd, "pong:" + msg);
+  sock_close(cfd);
+  sock_close(lfd);
+  return msg;
+}
+
+async fn client(port) {
+  let fd = tcp_connect(port);
+  sock_write(fd, "ping");
+  let reply = sock_read(fd);
+  sock_close(fd);
+  return reply;
+}
+
+let lfd = nil;
+let port = 0;
+while (lfd == nil) {
+  port = 40000 + random(10000);
+  lfd = tcp_listen(port);
+}
+let s = server(lfd);
+let c = client(port);
+let r = await_all([s, c]);
+print(r[0], r[1]);

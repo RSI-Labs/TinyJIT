@@ -1,0 +1,26 @@
+// Grow the heap with a large copied array, then switch to small churn so GC
+// has to compact and realloc-shrink a much larger backing buffer.
+fn build(n) {
+  let a = [];
+  let i = 0;
+  while (i < n) {
+    a = append(a, i);
+    i = i + 1;
+  }
+  return len(a);
+}
+
+fn churn(m) {
+  let i = 0;
+  let x = 0;
+  while (i < m) {
+    let t = [i, i + 1, i + 2];
+    x = x + len(t);
+    i = i + 1;
+  }
+  return x;
+}
+
+let sum = build(200);
+sum = sum + churn(3000);
+print(sum);

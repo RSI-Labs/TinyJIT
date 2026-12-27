@@ -1,0 +1,68 @@
+let b = byte_array(4);
+b[0] = 255;
+b[1] = 1;
+b[2] = 2;
+b[3] = 7;
+print(typeof(b), len(b), b);
+print(seq_get(b, 0), seq_get_opt(b, 99));
+let total = 0;
+foreach (v in b) { total = total + v; }
+print(total);
+print(str(b));
+print(json_stringify(b));
+
+let i8a = i8_array([-128, 0, 127]);
+let i16a = i16_array(2, -300);
+let i32a = i32_array([1i32, -2i32, 300000000i32]);
+let i64a = i64_array(2, 9000000000i64);
+let u16a = u16_array([0, 65535]);
+let u32a = u32_array([0u32, 4000000000u32]);
+let u64a = u64_array(2, 10000000000u64);
+let f32a = f32_array([1.5f32, -2.25f32]);
+let f64a = f64_array(2, 1.25);
+print(i8a, i16a, i32a, i64a);
+print(u16a, u32a, u64a, f32a, f64a);
+print(typeof(i8a), typeof(i16a), typeof(i32a), typeof(i64a));
+print(typeof(u16a), typeof(u32a), typeof(u64a), typeof(f32a), typeof(f64a));
+
+let ia = int_array(3, 5);
+ia[1] = -7;
+let ua = uint_array(2, 4000000000u32);
+let fa = float_array(2, 1.25);
+let da = double_array(1, 2.5f32);
+print(ia, ua, fa, da);
+print(typeof(int8_array(1)), typeof(uint8_array(1)),
+      typeof(float32_array(1)), typeof(float64_array(1)));
+
+let c = i32_array([1, 2, 3]);
+c = append(c, 4);
+print(c, len(c));
+print(seq_slice(c, 1));
+print(f64_array(u8_array([3, 4])));
+print(i8_array(f64_array([1.9, -2.9])));
+print(json_stringify(f32_array([1.5f32, -2.25f32])));
+print(json_stringify(f64_array([1.0, 2.5])));
+print([...b]);
+
+let typed_ann: u8_array = b;
+let arr_ann: array<u8> = b;
+print(len(typed_ann), len(arr_ann));
+
+fn sieve(n) {
+  let flags = byte_array(n);
+  let count = 0;
+  let i = 2;
+  while (i < n) {
+    if (flags[i] == 0) {
+      count = count + 1;
+      let j = i + i;
+      while (j < n) {
+        flags[j] = 1;
+        j = j + i;
+      }
+    }
+    i = i + 1;
+  }
+  return count;
+}
+print(sieve(100000));

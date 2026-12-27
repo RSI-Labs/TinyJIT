@@ -1,0 +1,5 @@
+extern struct Vec {
+  x: f64;
+  y: f64;
+}
+extern fn bad(v: Vec): Vec from "c";

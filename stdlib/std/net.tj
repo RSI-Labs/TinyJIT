@@ -1,0 +1,39 @@
+export fn listen(port) {
+  return tcp_listen(port);
+}
+
+export fn connect(port) {
+  return tcp_connect(port);
+}
+
+export fn accept(fd) {
+  return sock_accept(fd);
+}
+
+export fn read(fd) {
+  return sock_read(fd);
+}
+
+export fn write(fd, data) {
+  return sock_write(fd, data);
+}
+
+export fn close(fd) {
+  return sock_close(fd);
+}
+
+export fn error(fd) {
+  return sock_error(fd);
+}
+
+export fn watch(fd, events) {
+  return net_watch(fd, events);
+}
+
+export fn wait(timeout_ms) {
+  return net_wait(timeout_ms);
+}
+
+export fn ready(index) {
+  return net_ready(index);
+}

@@ -1,0 +1,15 @@
+export fn parse(text) {
+  return json_parse(text);
+}
+
+export fn stringify(value) {
+  return json_stringify(value);
+}
+
+export fn json_parse(text) {
+  return json_parse(text);
+}
+
+export fn json_stringify(value) {
+  return json_stringify(value);
+}

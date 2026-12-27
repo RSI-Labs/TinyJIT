@@ -1,0 +1,5 @@
+// TinyJIT smoke test: values, arrays, objects, strings and builtins.
+let nums = [1, 2, 3, 4];
+let p = {x: 10, label: "tiny"};
+p.x = p.x + nums[2];
+print("hello from TinyJIT", p.x, p.label, len(nums), len(p));

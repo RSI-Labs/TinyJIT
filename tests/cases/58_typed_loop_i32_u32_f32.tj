@@ -1,0 +1,54 @@
+// Guarded loop specialization for typed arrays with i32/u32/f32 elements.
+// GETIDX/SETIDX use the inline 2-cell heap numeric allocation path.
+
+fn copy_i32(src: i32_array, dst: i32_array, n: int): int {
+  let i = 0;
+  while (i < n) {
+    dst[i] = src[i];
+    i = i + 1;
+  }
+  return 0;
+}
+
+fn copy_u32(src: u32_array, dst: u32_array, n: int): int {
+  let i = 0;
+  while (i < n) {
+    dst[i] = src[i];
+    i = i + 1;
+  }
+  return 0;
+}
+
+fn copy_f32(src: f32_array, dst: f32_array, n: int): int {
+  let i = 0;
+  while (i < n) {
+    dst[i] = src[i];
+    i = i + 1;
+  }
+  return 0;
+}
+
+let n = 8;
+let si32 = i32_array(n, 0i32);
+let di32 = i32_array(n, 0i32);
+let su32 = u32_array(n, 0u32);
+let du32 = u32_array(n, 0u32);
+let sf32 = f32_array(n, 0.0f32);
+let df32 = f32_array(n, 0.0f32);
+let i = 0;
+while (i < n) {
+  si32[i] = i32(i) * 300000000i32 - 700000000i32;
+  su32[i] = u32(i) * 400000000u32 + 1000000000u32;
+  sf32[i] = f32(i) * 1.25f32 - 2.5f32;
+  i = i + 1;
+}
+let rep = 0;
+while (rep < 6) {
+  copy_i32(si32, di32, n);
+  copy_u32(su32, du32, n);
+  copy_f32(sf32, df32, n);
+  rep = rep + 1;
+}
+print(di32[0], di32[n - 1], typeof(di32[0]));
+print(du32[0], du32[n - 1], typeof(du32[0]));
+print(df32[0], df32[n - 1], typeof(df32[0]));

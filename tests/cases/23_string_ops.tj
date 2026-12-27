@@ -1,0 +1,9 @@
+assert(str_count("aaaa", "aa") == 3);
+assert(str_count("abcabc", "bc") == 2);
+assert(str_count("abc", "x") == 0);
+assert(str_count("abc", "") == 0);
+assert(str_replace("a-b-c", "-", ":") == "a:b:c");
+assert(str_replace("aaaa", "aa", "b") == "bb");
+assert(str_replace("abc", "x", "y") == "abc");
+assert(len(str_replace("xxabcxx", "xx", "")) == 3);
+print("ok");

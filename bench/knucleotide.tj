@@ -1,0 +1,105 @@
+// Programming Language Benchmarks "knucleotide" in TinyJIT.
+//
+// Read the `>THREE` FASTA record, count 1/2-mer frequencies and five fixed
+// k-mers, then print the PLB reference output.
+//
+// PLB input sequences are lowercase in the >THREE section; counts use the
+// generic overlapping str_count() builtin and names are printed uppercase.
+
+fn fmt_pct(count, total) {
+  let scaled = int((i64(count) * 200000i64 + i64(total)) /
+                   (i64(total) * 2i64));
+  let whole = scaled / 1000;
+  let frac = scaled % 1000;
+  let d2 = (frac / 100) % 10;
+  let d1 = (frac / 10) % 10;
+  let d0 = frac % 10;
+  return str(whole) + "." + str(d2) + str(d1) + str(d0);
+}
+
+fn print_freqs(names, counts, n, total) {
+  let i = 0;
+  while (i < n) {
+    let best = i;
+    let j = i + 1;
+    while (j < n) {
+      if (counts[j] > counts[best]) {
+        best = j;
+      }
+      j = j + 1;
+    }
+    if (best != i) {
+      let tc = counts[i];
+      counts[i] = counts[best];
+      counts[best] = tc;
+      let tn = names[i];
+      names[i] = names[best];
+      names[best] = tn;
+    }
+    print(names[i] + " " + fmt_pct(counts[i], total));
+    i = i + 1;
+  }
+  print("");
+}
+
+let file = str_arg();
+if (file == nil) {
+  file = "25000_in";
+}
+
+let src = read_file(file);
+let hpos = str_find(src, ">THREE", 0);
+assert(hpos >= 0);
+let nl = str_find(src, "\n", hpos);
+assert(nl >= 0);
+let seq_start = nl + 1;
+let next_header = str_find(src, "\n>", seq_start);
+let raw_len = len(src) - seq_start;
+if (next_header >= 0) {
+  raw_len = next_header - seq_start;
+}
+let raw = str_slice(src, seq_start, raw_len);
+src = nil;
+let seq = str_replace(raw, "\n", "");
+raw = nil;
+seq = str_replace(seq, "\r", "");
+
+let mono_names = ["A", "C", "T", "G"];
+let mono_pats = ["a", "c", "t", "g"];
+let mono_counts = array(4, 0);
+let i = 0;
+while (i < 4) {
+  mono_counts[i] = str_count(seq, mono_pats[i]);
+  i = i + 1;
+}
+print_freqs(mono_names, mono_counts, 4, len(seq));
+
+let di_names = [
+  "AA", "AC", "AT", "AG",
+  "CA", "CC", "CT", "CG",
+  "TA", "TC", "TT", "TG",
+  "GA", "GC", "GT", "GG"
+];
+let di_pats = [
+  "aa", "ac", "at", "ag",
+  "ca", "cc", "ct", "cg",
+  "ta", "tc", "tt", "tg",
+  "ga", "gc", "gt", "gg"
+];
+let di_counts = array(16, 0);
+i = 0;
+while (i < 16) {
+  di_counts[i] = str_count(seq, di_pats[i]);
+  i = i + 1;
+}
+print_freqs(di_names, di_counts, 16, len(seq) - 1);
+
+let k_names = ["GGT", "GGTA", "GGTATT", "GGTATTTTAATT",
+               "GGTATTTTAATTTATAGT"];
+let k_pats = ["ggt", "ggta", "ggtatt", "ggtattttaatt",
+              "ggtattttaatttatagt"];
+i = 0;
+while (i < 5) {
+  print(str(str_count(seq, k_pats[i])) + "\t" + k_names[i]);
+  i = i + 1;
+}

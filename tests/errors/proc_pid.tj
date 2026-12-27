@@ -1,0 +1,1 @@
+print(proc_wait(0));

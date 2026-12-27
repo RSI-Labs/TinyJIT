@@ -1,0 +1,47 @@
+export fn join(...parts) {
+  return path_join(...parts);
+}
+
+export fn dirname(path) {
+  return path_dirname(path);
+}
+
+export fn basename(path) {
+  return path_basename(path);
+}
+
+export fn extname(path) {
+  return path_extname(path);
+}
+
+export fn is_absolute(path) {
+  return path_is_abs(path);
+}
+
+export fn normalize(path) {
+  return path_normalize(path);
+}
+
+export fn path_join(...parts) {
+  return path_join(...parts);
+}
+
+export fn path_dirname(path) {
+  return path_dirname(path);
+}
+
+export fn path_basename(path) {
+  return path_basename(path);
+}
+
+export fn path_extname(path) {
+  return path_extname(path);
+}
+
+export fn path_is_abs(path) {
+  return path_is_abs(path);
+}
+
+export fn path_normalize(path) {
+  return path_normalize(path);
+}

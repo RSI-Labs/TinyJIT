@@ -1,0 +1,4 @@
+async fn fail() {
+  throw "async-boom";
+}
+fail();

@@ -1,0 +1,24 @@
+import * as K from "std/kmp";
+import { count as kmp_count, search as kmp_search } from "std/kmp";
+print(K.count("abababcabab", "abab"), K.search("abababcabab", "abab"),
+      K.search_from("abababcabab", "abab", 1));
+print(K.count("aaaaa", "aa"), K.count("abc", ""),
+      K.search("abc", ""), K.search("abc", "z"));
+print(kmp_count("mississippi", "issi"), kmp_search("mississippi", "issi"));
+let tb = K.bytes_of("mississippi");
+let pb = K.bytes_of("issi");
+let pi = K.build_prefix_bytes(pb);
+print(typeof(pi), len(pi), pi);
+print(K.count_bytes(tb, pb, pi), K.search_bytes(tb, pb, pi),
+      K.search_bytes_from(tb, pb, pi, 2));
+print(K.kmp_prefix("ababaca"));
+let bytes = byte_array(4);
+bytes[0] = 97;
+bytes[1] = 98;
+bytes[2] = 97;
+bytes[3] = 99;
+let p2 = byte_array(2);
+p2[0] = 97;
+p2[1] = 98;
+let pi2 = K.build_prefix_bytes(p2);
+print(K.count_bytes(bytes, p2, pi2), K.search_bytes(bytes, p2, pi2));

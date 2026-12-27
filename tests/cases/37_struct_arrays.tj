@@ -1,0 +1,55 @@
+struct Point {
+  x: int;
+  y: int;
+}
+
+let pts: Point[] = [Point(1, 2), Point(3, 4), Point(5, 6)];
+let same: struct Point[] = pts;
+pts[1].x = 30;
+print(len(pts), pts[0].x, pts[1].x, pts[2].y, len(same));
+
+fn sum_points(ps: Point[]): int {
+  let s = 0;
+  foreach (p in ps) { s = s + p.x + p.y; }
+  return s;
+}
+print(sum_points(pts));
+
+fn make_points(n: int): Point[] {
+  let out = [];
+  let i = 0;
+  while (i < n) {
+    out = append(out, Point(i, i * 2));
+    i = i + 1;
+  }
+  return out;
+}
+let more = make_points(3);
+print(len(more), more[2].x, more[2].y);
+
+type Points = struct Point[];
+let q: Points = [Point(7, 8)];
+print(q[0].x + q[0].y);
+
+struct Segment {
+  a: Point;
+  b: Point;
+}
+let seg: Segment = Segment(Point(1, 1), Point(2, 2));
+print(seg.a.x + seg.b.y);
+
+let grid: Point[][] = [[Point(1, 2)], [Point(3, 4), Point(5, 6)]];
+print(len(grid), grid[1][1].y);
+
+class Counter {
+  value: int = 0;
+  fn init(v: int = 0): int { this.value = v; return v; }
+}
+let cs: Counter[] = [Counter(4), Counter(9)];
+print(cs[0].value, cs[1].value);
+
+module M {
+  struct Item { id: int; }
+}
+let items: M.Item[] = [M.Item(10), M.Item(20)];
+print(items[1].id);

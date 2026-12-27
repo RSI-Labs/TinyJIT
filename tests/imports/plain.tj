@@ -1,0 +1,2 @@
+import "sub/helper.tj";
+print(triple(7));

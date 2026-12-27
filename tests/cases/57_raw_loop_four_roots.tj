@@ -1,0 +1,44 @@
+// Guarded loop specialization with four distinct raw roots (base/len/kind
+// hoisted at the loop header, including two stack-spilled roots).
+
+fn sum_four(p: raw_ptr<int>, q: raw_ptr<u8>, r: raw_ptr<u16>,
+            s: raw_ptr<i8>, n: int): int {
+  let i = 0;
+  let total = 0;
+  while (i < n) {
+    total = total + p[i] + q[i] + r[i] + s[i];
+    i = i + 1;
+  }
+  return total;
+}
+
+let n = 64;
+let p: raw_slice<int> = raw_alloc<int>(n);
+let q: raw_slice<u8> = raw_alloc<u8>(n);
+let r: raw_slice<u16> = raw_alloc<u16>(n);
+let s: raw_slice<i8> = raw_alloc<i8>(n);
+let i = 0;
+while (i < n) {
+  p[i] = i;
+  q[i] = u8(i + 1);
+  r[i] = u16(i * 2);
+  s[i] = i8(i - 20);
+  i = i + 1;
+}
+let pp: raw_ptr<int> = raw_ptr_of(p);
+let qp: raw_ptr<u8> = raw_ptr_of(q);
+let rp: raw_ptr<u16> = raw_ptr_of(r);
+let sp: raw_ptr<i8> = raw_ptr_of(s);
+let total = 0;
+let rep = 0;
+while (rep < 6) {
+  let got = sum_four(pp, qp, rp, sp, n);
+  print(got);
+  total = total + got;
+  rep = rep + 1;
+}
+print(total);
+raw_free_memory(p);
+raw_free_memory(q);
+raw_free_memory(r);
+raw_free_memory(s);

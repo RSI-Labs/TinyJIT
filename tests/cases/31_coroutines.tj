@@ -1,0 +1,35 @@
+coroutine fn gen(n) {
+  let i = 0;
+  while (i < n) {
+    let v = yield i * 10;
+    if (v != nil) { print("got", v); }
+    i = i + 1;
+  }
+  return -1;
+}
+let c = gen(3);
+print(typeof(c), coroutine_done(c));
+print(resume(c));
+print(send(c, 5));
+print(resume(c));
+print(resume(c));
+print(coroutine_done(c));
+print(await gen(1));
+coroutine fn safe() {
+  try {
+    let x = yield 1;
+    if (x < 0) { throw "bad"; }
+    return x;
+  } catch (e) {
+    return e;
+  }
+}
+let s = safe();
+print(resume(s));
+print(send(s, -1));
+let dropped = 0;
+for (let i = 0; i < 50; i = i + 1) {
+  let tmp = gen(2);
+  dropped = dropped + resume(tmp);
+}
+print(dropped);

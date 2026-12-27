@@ -1,0 +1,71 @@
+{
+  "config": {
+    "functions": 5000,
+    "runtimes": 30,
+    "per_runtime": 167,
+    "repeats": 1,
+    "text_len": 4096,
+    "workload": "same-function",
+    "raw_kmp": false,
+    "languages": "tinyjit-cache",
+    "json_out": "bench/results/kmp5000_flow_same_function_tinyjit.json"
+  },
+  "summary": {
+    "c": {
+      "flow_wall_s": 22.80715429200791,
+      "total_cpu_s": 19.779563,
+      "avg_cpu_per_task_s": 0.6593187666666667,
+      "max_task_cpu_s": 0.15954800000000002,
+      "max_process_cpu_s": 15.672151,
+      "peak_conc_mem_bytes": 1459388416,
+      "avg_conc_mem_bytes": 310185792.49067503,
+      "total_mem_sum_bytes": 2285682688,
+      "avg_mem_per_task_bytes": 76189422.93333334,
+      "max_process_rss_bytes": 790872064,
+      "extras": {
+        "package_build": {
+          "wall_s": 16.407031917013228,
+          "cpu_user_s": 15.202748,
+          "cpu_sys_s": 0.46940299999999996,
+          "cpu_s": 15.672151,
+          "max_rss_bytes": 790872064,
+          "stdout": ""
+        }
+      }
+    },
+    "tinyjit-cache": {
+      "flow_wall_s": 0.3403539579594508,
+      "total_cpu_s": 0.941634,
+      "avg_cpu_per_task_s": 0.0313878,
+      "max_task_cpu_s": 0.028388999999999998,
+      "max_process_cpu_s": 0.214408,
+      "peak_conc_mem_bytes": 102825984,
+      "avg_conc_mem_bytes": 65194567.62705736,
+      "total_mem_sum_bytes": 129171456,
+      "avg_mem_per_task_bytes": 4305715.2,
+      "max_process_rss_bytes": 56541184,
+      "extras": {
+        "daemon_cpu_s": 0.214408,
+        "daemon_rss_bytes": 56541184,
+        "cache_stats": {
+          "version": 1,
+          "hits": 29,
+          "misses": 1,
+          "compiles": 1,
+          "invalidations": 0,
+          "evictions": 0,
+          "bytes": 3511280,
+          "entries": 1,
+          "max_bytes": 67108864,
+          "jit_hits": 87,
+          "jit_misses": 4,
+          "jit_puts": 4,
+          "jit_evictions": 0,
+          "jit_bytes": 50504,
+          "jit_entries": 4,
+          "jit_max_bytes": 67108864
+        }
+      }
+    }
+  }
+}

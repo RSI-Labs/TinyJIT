@@ -1,0 +1,15 @@
+export fn now_ms() {
+  return now_ms();
+}
+
+export fn now_us() {
+  return now_us();
+}
+
+export fn monotonic_ms() {
+  return monotonic_ms();
+}
+
+export fn sleep_ms(ms) {
+  return sleep_ms(ms);
+}

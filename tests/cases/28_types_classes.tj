@@ -1,0 +1,32 @@
+type Score = int;
+type Scores = [Score];
+let s: Score = 42;
+fn twice(x: int): int { return x * 2; }
+print(s, twice(5));
+struct Point {
+  x: f64;
+  y: f64 = 1.5;
+}
+let p = Point(2.0);
+print(p.x, p.y);
+fn sum_point(pt: Point): f64 { return pt.x + pt.y; }
+print(sum_point(p));
+class Counter {
+  value: int = 0;
+  fn init(start: int = 0): int {
+    this.value = start;
+    return start;
+  }
+  fn inc(by: int = 1): int {
+    this.value = this.value + by;
+    return this.value;
+  }
+  fn get(): int { return this.value; }
+}
+let c = new Counter(10);
+print(c.get(), c.inc(), c.inc(5), c.get());
+let d: Counter = Counter(1);
+print(d.inc(2));
+let xs: Scores = [1, 2, 3];
+let maybe: ?Counter = nil;
+print(len(xs), maybe);

@@ -1,0 +1,11 @@
+2 a b true
+fast
+true true
+2 3 5
+caught async-boom
+timeout await timeout true
+true 0
+true true 0
+2 9
+main-end
+auto 1

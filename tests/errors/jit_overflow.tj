@@ -1,0 +1,9 @@
+fn inc(a) {
+  return a + 1;
+}
+let i = 0;
+while (i < 10) {
+  inc(i);
+  i = i + 1;
+}
+print(inc(268435455));

@@ -1,0 +1,224 @@
+// Every fixed-width integer and float type exercised through hot JIT code.
+fn check_i8() {
+  assert(i8(-100) + i8(20) == i8(-80));
+  assert(i8(-100) - i8(20) == i8(-120));
+  assert(i8(6) * i8(7) == i8(42));
+  assert(i8(-100) / i8(7) == i8(-14));
+  assert(i8(-100) % i8(7) == i8(-2));
+  assert(i8(-100) < i8(20));
+  assert(i8(-100) <= i8(-100));
+  assert(i8(20) > i8(-100));
+  assert(i8(20) >= i8(20));
+  assert(i8(-100) != i8(20));
+  assert(i8(-100) == i8(-100));
+  assert(-i8(-100) == i8(100));
+  return true;
+}
+
+fn check_i16() {
+  assert(i16(30000i16) + i16(2000i16) == i16(32000i16));
+  assert(i16(-30000i16) - i16(2000i16) == i16(-32000i16));
+  assert(i16(200i16) * i16(100i16) == i16(20000i16));
+  assert(i16(-30000i16) / i16(7i16) == i16(-4285i16));
+  assert(i16(-30000i16) % i16(7i16) == i16(-5i16));
+  assert(i16(-30000i16) < i16(2000i16));
+  assert(-i16(-30000i16) == i16(30000i16));
+  return true;
+}
+
+fn check_i32() {
+  assert(i32(2000000000i32) + i32(100000000i32) == i32(2100000000i32));
+  assert(i32(2000000000i32) - i32(100000000i32) == i32(1900000000i32));
+  assert(i32(100000i32) * i32(20000i32) == i32(2000000000i32));
+  assert(i32(-2000000000i32) / i32(7i32) == i32(-285714285i32));
+  assert(i32(-2000000000i32) % i32(7i32) == i32(-5i32));
+  assert(i32(-2000000000i32) < i32(100000000i32));
+  assert(-i32(-2000000000i32) == i32(2000000000i32));
+  return true;
+}
+
+fn check_i64() {
+  assert(i64(9000000000000000000i64) + i64(100000000000000000i64) ==
+         i64(9100000000000000000i64));
+  assert(i64(9000000000000000000i64) - i64(100000000000000000i64) ==
+         i64(8900000000000000000i64));
+  assert(i64(1000000000i64) * i64(1000000000i64) ==
+         i64(1000000000000000000i64));
+  assert(i64(-9000000000000000000i64) / i64(7i64) ==
+         i64(-1285714285714285714i64));
+  assert(i64(-9000000000000000000i64) % i64(7i64) == i64(-2i64));
+  assert(i64(-9000000000000000000i64) < i64(100000000000000000i64));
+  assert(-i64(-9000000000000000000i64) == i64(9000000000000000000i64));
+  assert(i64(-9223372036854775808i64) / i64(2i64) ==
+         i64(-4611686018427387904i64));
+  assert(i64(-9223372036854775808i64) % i64(-1i64) == i64(0i64));
+  return true;
+}
+
+fn check_u8() {
+  assert(u8(200u8) + u8(50u8) == u8(250u8));
+  assert(u8(200u8) - u8(50u8) == u8(150u8));
+  assert(u8(12u8) * u8(10u8) == u8(120u8));
+  assert(u8(200u8) / u8(7u8) == u8(28u8));
+  assert(u8(200u8) % u8(7u8) == u8(4u8));
+  assert(u8(200u8) > u8(50u8));
+  assert(-u8(200u8) == i16(-200i16));
+  return true;
+}
+
+fn check_u16() {
+  assert(u16(60000u16) + u16(5000u16) == u16(65000u16));
+  assert(u16(60000u16) - u16(5000u16) == u16(55000u16));
+  assert(u16(200u16) * u16(300u16) == u16(60000u16));
+  assert(u16(60000u16) / u16(7u16) == u16(8571u16));
+  assert(u16(60000u16) % u16(7u16) == u16(3u16));
+  assert(u16(60000u16) > u16(5000u16));
+  assert(-u16(60000u16) == int(-60000));
+  return true;
+}
+
+fn check_u32() {
+  assert(u32(4000000000u32) + u32(200000000u32) == u32(4200000000u32));
+  assert(u32(4000000000u32) - u32(200000000u32) == u32(3800000000u32));
+  assert(u32(100000u32) * u32(20000u32) == u32(2000000000u32));
+  assert(u32(4000000000u32) / u32(7u32) == u32(571428571u32));
+  assert(u32(4000000000u32) % u32(7u32) == u32(3u32));
+  assert(u32(4000000000u32) > u32(200000000u32));
+  assert(-u32(4000000000u32) == i64(-4000000000i64));
+  return true;
+}
+
+fn check_u64() {
+  assert(u64(18000000000000000000u64) + u64(400000000000000000u64) ==
+         u64(18400000000000000000u64));
+  assert(u64(18000000000000000000u64) - u64(400000000000000000u64) ==
+         u64(17600000000000000000u64));
+  assert(u64(1000000000u64) * u64(1000000000u64) ==
+         u64(1000000000000000000u64));
+  assert(u64(18000000000000000000u64) / u64(7u64) ==
+         u64(2571428571428571428u64));
+  assert(u64(18000000000000000000u64) % u64(7u64) == u64(4u64));
+  assert(u64(18000000000000000000u64) > u64(400000000000000000u64));
+  assert(u64(18446744073709551615u64) / u64(2u64) ==
+         u64(9223372036854775807u64));
+  return true;
+}
+
+fn check_f32() {
+  assert(f32(1.5f32) + f32(2.5f32) == f32(4.0f32));
+  assert(f32(5.5f32) - f32(2.25f32) == f32(3.25f32));
+  assert(f32(1.5f32) * f32(2.0f32) == f32(3.0f32));
+  assert(f32(7.5f32) / f32(2.5f32) == f32(3.0f32));
+  assert(f32(5.5f32) % f32(2.0f32) == f32(1.5f32));
+  assert(f32(1.5f32) < f32(2.5f32));
+  assert(-f32(1.5f32) == f32(-1.5f32));
+  assert(sqrt(f32(2.25f32)) == f32(1.5f32));
+  assert(f32(1.0f32) / f32(0.0f32) > f32(1.0f32));
+  let n32 = sqrt(f32(-1.0f32));
+  assert(n32 != n32);
+  return true;
+}
+
+fn check_f64() {
+  assert(f64(1.5) + f64(2.5) == f64(4.0));
+  assert(f64(5.5) - f64(2.25) == f64(3.25));
+  assert(f64(1.5) * f64(2.0) == f64(3.0));
+  assert(f64(7.5) / f64(2.5) == f64(3.0));
+  assert(f64(5.5) % f64(2.0) == f64(1.5));
+  assert(f64(1.5) < f64(2.5));
+  assert(-f64(1.5) == f64(-1.5));
+  assert(sqrt(f64(2.25)) == f64(1.5));
+  assert(sqrt(f64(9.0)) == f64(3.0));
+  assert(f64(1.0) / f64(0.0) > f64(1.0));
+  let n64 = sqrt(f64(-1.0));
+  assert(n64 != n64);
+  return true;
+}
+
+fn check_mixed_and_conversions() {
+  assert(i8(10) + i16(20) == i16(30));
+  assert(u8(200) + i8(-50) == i16(150));
+  assert(i32(5) + f32(0.5) == f32(5.5));
+  assert(f32(1.5) + f64(0.25) == f64(1.75));
+  assert(u64(1) == i64(1));
+  assert(i64(1) == i32(1i32));
+  assert(f64(3) == int(3));
+  assert(i32(f64(3.9)) == i32(3i32));
+  assert(i64(9000000000) == i64(9000000000i64));
+  return true;
+}
+
+fn check_comparisons() {
+  assert(i16(-2i16) < i16(-1i16));
+  assert(i16(-2i16) <= i16(-2i16));
+  assert(i16(-1i16) > i16(-2i16));
+  assert(i16(-1i16) >= i16(-1i16));
+  assert(i16(-2i16) != i16(-1i16));
+  assert(i16(-2i16) == i16(-2i16));
+  assert(i32(-2i32) < i32(-1i32));
+  assert(i32(-2i32) <= i32(-2i32));
+  assert(i32(-1i32) > i32(-2i32));
+  assert(i32(-1i32) >= i32(-1i32));
+  assert(i64(-2i64) < i64(-1i64));
+  assert(i64(-2i64) <= i64(-2i64));
+  assert(i64(-1i64) > i64(-2i64));
+  assert(i64(-1i64) >= i64(-1i64));
+  assert(u8(1u8) < u8(2u8));
+  assert(u8(2u8) <= u8(2u8));
+  assert(u8(2u8) > u8(1u8));
+  assert(u8(2u8) >= u8(2u8));
+  assert(u16(1u16) < u16(2u16));
+  assert(u16(2u16) <= u16(2u16));
+  assert(u16(2u16) > u16(1u16));
+  assert(u16(2u16) >= u16(2u16));
+  assert(u32(1u32) < u32(2u32));
+  assert(u32(2u32) <= u32(2u32));
+  assert(u32(2u32) > u32(1u32));
+  assert(u32(2u32) >= u32(2u32));
+  assert(u64(1u64) < u64(2u64));
+  assert(u64(2u64) <= u64(2u64));
+  assert(u64(2u64) > u64(1u64));
+  assert(u64(2u64) >= u64(2u64));
+  assert(f32(1.5f32) < f32(2.5f32));
+  assert(f32(2.5f32) <= f32(2.5f32));
+  assert(f32(2.5f32) > f32(1.5f32));
+  assert(f32(2.5f32) >= f32(2.5f32));
+  assert(f64(1.5) < f64(2.5));
+  assert(f64(2.5) <= f64(2.5));
+  assert(f64(2.5) > f64(1.5));
+  assert(f64(2.5) >= f64(2.5));
+  let nan64 = f64(0.0) / f64(0.0);
+  assert(nan64 != nan64);
+  assert(!(nan64 == nan64));
+  assert(!(nan64 < f64(0.0)));
+  assert(!(nan64 <= f64(0.0)));
+  assert(!(nan64 > f64(0.0)));
+  assert(!(nan64 >= f64(0.0)));
+  let nan32 = f32(0.0f32) / f32(0.0f32);
+  assert(nan32 != nan32);
+  assert(!(nan32 == nan32));
+  assert(!(nan32 < f32(0.0f32)));
+  assert(!(nan32 <= f32(0.0f32)));
+  assert(!(nan32 > f32(0.0f32)));
+  assert(!(nan32 >= f32(0.0f32)));
+  assert(f64(-0.0) == f64(0.0));
+  return true;
+}
+
+let i = 0;
+while (i < 10) {
+  assert(check_i8());
+  assert(check_i16());
+  assert(check_i32());
+  assert(check_i64());
+  assert(check_u8());
+  assert(check_u16());
+  assert(check_u32());
+  assert(check_u64());
+  assert(check_f32());
+  assert(check_f64());
+  assert(check_mixed_and_conversions());
+  assert(check_comparisons());
+  i = i + 1;
+}
+print("ok");

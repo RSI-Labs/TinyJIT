@@ -1,0 +1,42 @@
+// Inline ARM64 assembly subset, interpreted and JIT-compiled.
+fn check_asm() {
+  assert(typeof(asm("mov x0, #42")) == "i64");
+  assert(asm("mov x0, #42") == 42i64);
+  assert(asm("mov x0, #0x123456789abcdef0") == 1311768467463790320i64);
+  assert(asm("mov x0, #-1") == -1i64);
+  assert(asm("add x0, x0, x1", 20, 22) == 42i64);
+  assert(asm("sub x0, x0, x1", 50, 8) == 42i64);
+  assert(asm("add x0, x0, #5", 37) == 42i64);
+  assert(asm("sub x0, x0, #5", 47) == 42i64);
+  assert(asm("mul x0, x0, x1", 6, 7) == 42i64);
+  assert(asm("sdiv x0, x0, x1", -84, 2) == -42i64);
+  assert(asm("udiv x0, x0, x1", 84, 2) == 42i64);
+  assert(asm("and x0, x0, x1", 63, 42) == 42i64);
+  assert(asm("orr x0, x0, x1", 40, 2) == 42i64);
+  assert(asm("eor x0, x0, x1", 47, 5) == 42i64);
+  assert(asm("lsl x0, x0, #2", 10) == 40i64);
+  assert(asm("lsr x0, x0, #1", 84) == 42i64);
+  assert(asm("asr x0, x0, #1", -84) == -42i64);
+  assert(asm("lsl x0, x0, x1", 10, 2) == 40i64);
+  assert(asm("lsr x0, x0, x1", 84, 1) == 42i64);
+  assert(asm("asr x0, x0, x1", -84, 1) == -42i64);
+  assert(asm("neg x0, x0", 42) == -42i64);
+  assert(asm("clz x0, x0", 1) == 63i64);
+  assert(asm("clz x0, x0", 0) == 64i64);
+  assert(asm("rbit x0, x0", 1) == -9223372036854775808i64);
+  assert(asm("mov x0, x0; cmp x0, x1; cset x0, gt", 9, 5) == 1i64);
+  assert(asm("mov x0, x0; cmp x0, x1; cset x0, gt", 5, 9) == 0i64);
+  assert(asm("mov x0, x0; cmp x0, x1; csel x0, x2, x3, eq",
+             5, 5, 111, 222) == 111i64);
+  assert(asm("mov x0, x0; cmp x0, x1; csel x0, x2, x3, eq",
+             5, 6, 111, 222) == 222i64);
+  assert(asm("nop; mov x0, #0") == 0i64);
+  assert(asm("// comment\nadd x0, x0, x1", 1, 2) == 3i64);
+}
+
+let i = 0;
+while (i < 5) {
+  check_asm();
+  i = i + 1;
+}
+print("ok");

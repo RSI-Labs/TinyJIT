@@ -1,0 +1,48 @@
+// Programming Language Benchmarks "nsieve".
+// Run with: ./tj bench/nsieve.tj --arg 10
+
+fn pow2(e) {
+  let r = 1;
+  let i = 0;
+  while (i < e) {
+    r = r * 2;
+    i = i + 1;
+  }
+  return r;
+}
+
+fn pad8(v) {
+  let s = str(v);
+  while (len(s) < 8) {
+    s = " " + s;
+  }
+  return s;
+}
+
+fn nsieve(n) {
+  let flags = byte_array(n);
+  let count = 0;
+  let i = 2;
+  while (i < n) {
+    if (flags[i] == 0) {
+      count = count + 1;
+      let j = i + i;
+      while (j < n) {
+        flags[j] = 1;
+        j = j + i;
+      }
+    }
+    i = i + 1;
+  }
+  print("Primes up to " + pad8(n) + " " + pad8(count));
+}
+
+let n = arg();
+if (n == nil) {
+  n = 4;
+}
+let i = 0;
+while (i < 3) {
+  nsieve(10000 * pow2(n - i));
+  i = i + 1;
+}

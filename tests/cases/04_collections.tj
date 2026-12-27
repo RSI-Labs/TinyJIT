@@ -1,0 +1,19 @@
+// Arrays, packed objects, aliases, append(), typeof(), str() and nested values.
+let a = [1, 2, 3];
+let b = a;
+b[1] = 20;
+let c = append(a, "tail");
+let o = {x: a, n: 4, label: "ok", flag: true, nothing: nil};
+print(a, b, c, a[0] + a[1] + a[2], len(a), len(c));
+print(o.x[1], o.n, o.label, o.flag, o.nothing, len(o));
+o.n = o.n + 6;
+o.label = o.label + "!";
+print(o);
+let nested = [[1, 2], [3, [4, 5]]];
+nested[1][1][0] = 40;
+print(nested[1][1][0], len(nested), typeof(a), typeof(o), typeof("x"),
+      typeof(1), typeof(true), typeof(nil));
+print(str(123), str(nil), str(true), str(a), str(o));
+let empty_a = [];
+let empty_o = {};
+print(empty_a, empty_o, len(empty_a), len(empty_o));

@@ -1,0 +1,14 @@
+async fn leaf(x) { return x * x; }
+async fn mid(x) {
+  let a = await leaf(x);
+  let b = await leaf(x + 1);
+  return a + b;
+}
+let t = mid(3);
+print(typeof(t), await t);
+print(await 9);
+let a = leaf(4);
+let b = leaf(5);
+print(await a + await b);
+let lam = async fn(x) { return x + 1; };
+print(await lam(10));

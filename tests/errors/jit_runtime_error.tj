@@ -1,0 +1,11 @@
+fn div(a, b) {
+  return a / b;
+}
+let i = 1;
+let s = 0;
+while (i < 20) {
+  s = s + div(100, i);
+  i = i + 1;
+}
+print(s);
+print(div(1, 0));

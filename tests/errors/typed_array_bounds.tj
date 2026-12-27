@@ -1,0 +1,2 @@
+let a = i32_array(2);
+print(a[2]);

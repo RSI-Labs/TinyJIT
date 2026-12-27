@@ -1,0 +1,27 @@
+// Heap-backed numeric values survive mark-sweep GC and JIT helper calls.
+fn make_pair(i) {
+  return {i32v: i32(i), i64v: i64(i) * 3i64, f32v: f32(i) / 7.0f32, f64v: f64(i) / 7.0};
+}
+
+let roots = [];
+let i = 0;
+let checksum = 0i64;
+while (i < 2000) {
+  let p = make_pair(i);
+  checksum = checksum + p.i64v;
+  if (i % 200 == 0) {
+    roots = append(roots, p);
+  }
+  let churn = [i64(i), f64(i) + 0.5, i32(i) + 1i32];
+  assert(len(churn) == 3);
+  i = i + 1;
+}
+
+let j = 0;
+let root_sum = 0i64;
+while (j < len(roots)) {
+  let p = roots[j];
+  root_sum = root_sum + p.i64v + i64(p.i32v);
+  j = j + 1;
+}
+print(len(roots), checksum, root_sum, typeof(roots[0].i64v), roots[0].i32v, roots[0].f32v);

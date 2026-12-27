@@ -1,0 +1,15 @@
+export fn encode(value) {
+  return url_encode(value);
+}
+
+export fn decode(value) {
+  return url_decode(value);
+}
+
+export fn url_encode(value) {
+  return url_encode(value);
+}
+
+export fn url_decode(value) {
+  return url_decode(value);
+}

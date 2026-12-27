@@ -1,0 +1,45 @@
+// Escape analysis / scalar replacement coverage.
+fn local_objects(n) {
+  let s = 0;
+  let i = 0;
+  while (i < n) {
+    let p = {x: i, y: i * 2, z: 3};
+    p.x = p.x + p.y;
+    s = s + p.x + p.y + p.z;
+    i = i + 1;
+  }
+  return s;
+}
+
+fn escaping(n) {
+  let o = {x: 1, y: 2};
+  let arr = [o];
+  return arr[0].x + arr[0].y + n;
+}
+
+fn rebound(n) {
+  let o = {x: n, y: 1};
+  let t = o;
+  return t.x + o.y;
+}
+
+fn nested(n) {
+  let o = {a: {b: 2}, c: 3};
+  o.a.b = n;
+  return o.a.b + o.c;
+}
+
+fn side_effect(x) {
+  return x * 2;
+}
+
+fn init_order(n) {
+  let o = {a: side_effect(n), b: side_effect(n + 1)};
+  return o.a + o.b;
+}
+
+print(local_objects(10));
+print(escaping(3));
+print(rebound(4));
+print(nested(5));
+print(init_order(6));

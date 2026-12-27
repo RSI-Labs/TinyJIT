@@ -1,0 +1,46 @@
+let k = "dyn";
+let x = 5;
+let y = 6;
+let o = {x, y, [k]: 7, "s": 8};
+print(o.x, o.y, o[k], o.s, map_get(o, k), map_has(o, "s"));
+o["new"] = 9;
+print(o["new"], len(o));
+
+let dyn = {a: 1};
+dyn["b"] = 2;
+print(dyn.a, dyn["b"], len(dyn));
+let nummap = map(); 
+map_set(nummap, i32(10), "n");
+print(map_get(nummap, i32(10)));
+
+let base = {"a": 1};
+let m = map("b", 2);
+let s = {...base, ...m, c: 3};
+print(s.a, s.b, s.c, s["b"]);
+
+let q = {z: 1, ...m, w: 4};
+print(q.z, q.b, q.w);
+print(len(map_keys(s)));
+map_delete(o, k);
+print(map_has(o, k));
+
+fn updates(n: i32): int {
+  let mm = map("v", 0);
+  let i = 0i32;
+  while (i < n) {
+    mm["v"] = mm["v"] + 1;
+    i = i + 1i32;
+  }
+  return mm["v"];
+}
+print(updates(1000i32));
+
+let acc = 0;
+let i = 0;
+while (i < 3000) {
+  let z = {["k" + str(i % 10)]: i};
+  acc = acc + 1;
+  i = i + 1;
+}
+print(acc);
+print(o.x, o["new"]);

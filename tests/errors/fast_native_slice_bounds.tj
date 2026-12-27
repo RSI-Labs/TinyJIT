@@ -1,0 +1,16 @@
+fn get_at(s, n, i) {
+  if (n > 0) {
+    return get_at(s, n - 1, i);
+  }
+  return s[i];
+}
+
+let s: raw_slice<int> = raw_alloc<int>(2);
+s[0] = 11;
+s[1] = 22;
+let k = 0;
+while (k < 8) {
+  get_at(s, 8, 0);
+  k = k + 1;
+}
+get_at(s, 1, 10);

@@ -1,0 +1,18 @@
+// Preloaded application for the zygote IPC example.
+module Counter {
+  let value = 0;
+
+  fn add(n) {
+    value = value + n;
+    return value;
+  }
+}
+
+fn add_task(n) {
+  return Counter.add(n);
+}
+
+fn greet_task(name) {
+  print("hello", name);
+  return len(name);
+}

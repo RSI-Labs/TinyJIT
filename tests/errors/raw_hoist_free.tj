@@ -1,0 +1,17 @@
+fn touch_free(s, dofree) {
+  let x = s[0];
+  if (dofree != 0) {
+    raw_free_memory(s);
+  }
+  return x + s[1];
+}
+
+let s: raw_slice<int> = raw_alloc<int>(2);
+s[0] = 11;
+s[1] = 22;
+let i = 0;
+while (i < 8) {
+  touch_free(s, 0);
+  i = i + 1;
+}
+touch_free(s, 1);

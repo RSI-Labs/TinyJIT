@@ -1,0 +1,48 @@
+let counter = atomic(0);
+pthread fn work(n, counter) {
+  let i = 0;
+  while (i < n) {
+    atomic_add(counter, 1);
+    i = i + 1;
+  }
+  return n * 2;
+}
+
+let h1 = work(500, counter);
+let h2 = work(700, counter);
+print(typeof(h1), join(h1), pthread_join(h2), atomic_load(counter));
+
+let shared = atomic(10);
+let worker = fn(x, arr) {
+  atomic_add(shared, x);
+  arr[0] = arr[0] + x;
+  return arr;
+};
+let data = [3, 4];
+let h = pthread_spawn(worker, [5, data]);
+let out = pthread_join(h);
+print(atomic_load(shared), out[0], out[1], data[0]);
+
+let f = pthread fn(x) { return x * 2; };
+let hf = f(21);
+print(join(hf));
+
+let g = fn(a, b) { return a + b; };
+let hg = pthread g(40, 2);
+print(pthread_join(hg));
+
+let m = pthread_mutex_init();
+print(pthread_mutex_lock(m), pthread_mutex_unlock(m),
+      pthread_mutex_destroy(m));
+let a = atomic(5);
+print(atomic_add(a, 2), atomic_sub(a, 1), atomic_exchange(a, 10),
+      atomic_load(a));
+print(atomic_cas(a, 10, 11), atomic_load(a), atomic_store(a, 99),
+      atomic_free(a));
+let cv = cond();
+print(cond_signal(cv), cond_broadcast(cv), cond_free(cv));
+print(pthread_yield(), pthread_self() != 0u64);
+
+thread fn upgraded(n) { return n + 1; }
+let hu = upgraded(9);
+print(pthread_join(hu));

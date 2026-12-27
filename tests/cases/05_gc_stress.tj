@@ -1,0 +1,30 @@
+// Short-lived arrays/objects/strings are churned while selected objects stay
+// rooted in a growing array. This forces many compacting collections.
+fn make_record(n) {
+  let a = [n, n + 1, "item-" + str(n)];
+  let o = {id: a[0], next: a[1], text: a[2]};
+  return o;
+}
+
+let roots = [];
+let i = 0;
+let checksum = 0;
+while (i < 600) {
+  let r = make_record(i);
+  checksum = checksum + r.id + r.next + len(r.text);
+  if (i % 50 == 0) {
+    roots = append(roots, r);
+  }
+  let tmp = [i, i + 1, i + 2, i + 3, r.text + "!"];
+  assert(len(tmp) == 5);
+  i = i + 1;
+}
+
+let j = 0;
+let root_sum = 0;
+while (j < len(roots)) {
+  let r = roots[j];
+  root_sum = root_sum + r.id + len(r.text);
+  j = j + 1;
+}
+print(checksum, root_sum, len(roots));

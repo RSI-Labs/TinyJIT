@@ -1,0 +1,27 @@
+// Mandatory static inference feeds local, function, lambda and generic checks.
+fn add(a, b) { return a + b; }
+fn fact(n) {
+  if (n <= 1) { return 1; }
+  return n * fact(n - 1);
+}
+
+let x = add(2, 3);
+let y = fact(5);
+let nums = [1, 2, 3];
+let total = 0;
+foreach (v in nums) { total = total + v; }
+let p = {x: x, y: y};
+let maybe: ?int = nil;
+let f = fn(n) { return n * 2; };
+let lambda_result = f(21);
+
+// Inferred numeric locals widen across numeric kinds, matching runtime values.
+let widened = 0;
+widened = i32(41) + 1i32;
+
+let a = [1, 2];
+a[0] = 7;
+let bytes = byte_array(2);
+bytes[0] = 255;
+print(x, y, total, p.x + p.y, maybe, lambda_result, widened,
+      typeof(widened), a[0], bytes[0]);

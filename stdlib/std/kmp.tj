@@ -1,0 +1,132 @@
+// KMP (Knuth-Morris-Pratt) substring search package.
+//
+// String entry points convert to compact byte arrays once, build the O(m)
+// prefix table, and scan in O(n+m).  Hot callers can reuse the exported
+// byte-array pieces to avoid repeated conversion and prefix construction:
+//   let tb = bytes_of(text);
+//   let pb = bytes_of(pattern);
+//   let pi = build_prefix_bytes(pb);
+//   let hits = count_bytes(tb, pb, pi);
+
+export fn bytes_of(text: string): byte_array {
+  let n = len(text);
+  let out = byte_array(n);
+  let i = 0;
+  while (i < n) {
+    out[i] = char_code(text, i);
+    i = i + 1;
+  }
+  return out;
+}
+
+export fn build_prefix_bytes(pat: byte_array): int_array {
+  let m = len(pat);
+  let pi = int_array(m, 0);
+  let j = 0;
+  let i = 1;
+  while (i < m) {
+    let c = pat[i];
+    while (j > 0 && c != pat[j]) {
+      j = pi[j - 1];
+    }
+    if (c == pat[j]) {
+      j = j + 1;
+    }
+    pi[i] = j;
+    i = i + 1;
+  }
+  return pi;
+}
+
+export fn search_bytes_from(text: byte_array, pat: byte_array, pi: int_array, start: int): int {
+  let n = len(text);
+  let m = len(pat);
+  if (m == 0) {
+    return -1;
+  }
+  if (start < 0) {
+    start = 0;
+  }
+  if (start >= n) {
+    return -1;
+  }
+  let j = 0;
+  let i = start;
+  while (i < n) {
+    let c = text[i];
+    while (j > 0 && c != pat[j]) {
+      j = pi[j - 1];
+    }
+    if (c == pat[j]) {
+      j = j + 1;
+    }
+    if (j == m) {
+      return i - m + 1;
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+export fn search_bytes(text: byte_array, pat: byte_array, pi: int_array): int {
+  return search_bytes_from(text, pat, pi, 0);
+}
+
+export fn count_bytes(text: byte_array, pat: byte_array, pi: int_array): int {
+  let n = len(text);
+  let m = len(pat);
+  if (m == 0 || m > n) {
+    return 0;
+  }
+  let j = 0;
+  let hits = 0;
+  let i = 0;
+  while (i < n) {
+    let c = text[i];
+    while (j > 0 && c != pat[j]) {
+      j = pi[j - 1];
+    }
+    if (c == pat[j]) {
+      j = j + 1;
+    }
+    if (j == m) {
+      hits = hits + 1;
+      j = pi[j - 1];
+    }
+    i = i + 1;
+  }
+  return hits;
+}
+
+export fn prefix_function(pattern: string): int_array {
+  return build_prefix_bytes(bytes_of(pattern));
+}
+
+export fn search_from(text: string, pattern: string, start: int): int {
+  let pb = bytes_of(pattern);
+  let pi = build_prefix_bytes(pb);
+  return search_bytes_from(bytes_of(text), pb, pi, start);
+}
+
+export fn search(text: string, pattern: string): int {
+  return search_from(text, pattern, 0);
+}
+
+export fn count(text: string, pattern: string): int {
+  let pb = bytes_of(pattern);
+  let pi = build_prefix_bytes(pb);
+  return count_bytes(bytes_of(text), pb, pi);
+}
+
+// Prefixed aliases mirroring std/path style.
+export fn kmp_prefix(pattern: string): int_array {
+  return prefix_function(pattern);
+}
+
+export fn kmp_search(text: string, pattern: string): int {
+  return search(text, pattern);
+}
+
+export fn kmp_count(text: string, pattern: string): int {
+  return count(text, pattern);
+}

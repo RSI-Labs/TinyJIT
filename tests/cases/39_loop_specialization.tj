@@ -1,0 +1,56 @@
+// Guarded loop specialization + deopt coverage.
+fn sum_loop(a, n) {
+  let i = 0;
+  let s = 0;
+  while (i < n) {
+    s = s + a[i];
+    i = i + 1;
+  }
+  return s;
+}
+
+fn fill_u8(dst, vals, n) {
+  let i = 0;
+  while (i < n) {
+    dst[i] = vals[i];
+    i = i + 1;
+  }
+}
+
+let u = byte_array(32);
+let i = 0;
+while (i < 32) {
+  u[i] = i % 100;
+  i = i + 1;
+}
+let warm = 0;
+i = 0;
+while (i < 8) {
+  warm = warm + sum_loop(u, 32);
+  i = i + 1;
+}
+print(warm);
+
+// Loop header guard fails (typed array -> normal array): deopt to interpreter.
+let arr = [1, 2, 3, 4, 5];
+print(sum_loop(arr, 5));
+
+// Interior guard fails at SETIDX (float value for u8 element): deopt at the
+// SETIDX bytecode, interpreter performs the conversion.
+let dst = byte_array(4);
+let vals = [1.0, 2.0, 3.0, 4.0];
+i = 0;
+while (i < 8) {
+  fill_u8(dst, vals, 4);
+  i = i + 1;
+}
+print(dst[0], dst[1], dst[2], dst[3]);
+
+let b = byte_array(8);
+let nums = [1, 2, 3, 4, 5, 6, 7, 8];
+i = 0;
+while (i < 8) {
+  fill_u8(b, nums, 8);
+  i = i + 1;
+}
+print(b[0], b[7], len(b));

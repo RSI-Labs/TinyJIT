@@ -1,0 +1,79 @@
+export fn read(path) {
+  return read_file(path);
+}
+
+export fn write(path, data) {
+  return write_file(path, data);
+}
+
+export fn append(path, data) {
+  return append_file(path, data);
+}
+
+export fn stat(path) {
+  return file_stat(path);
+}
+
+export fn list(path) {
+  return list_dir(path);
+}
+
+export fn exists(path) {
+  return path_exists(path);
+}
+
+export fn remove(path) {
+  return remove_file(path);
+}
+
+export fn rename(src, dst) {
+  return rename_file(src, dst);
+}
+
+export fn mkdir(path) {
+  return make_dir(path);
+}
+
+export fn rmdir(path) {
+  return remove_dir(path);
+}
+
+export fn read_file(path) {
+  return read_file(path);
+}
+
+export fn write_file(path, data) {
+  return write_file(path, data);
+}
+
+export fn append_file(path, data) {
+  return append_file(path, data);
+}
+
+export fn file_stat(path) {
+  return file_stat(path);
+}
+
+export fn list_dir(path) {
+  return list_dir(path);
+}
+
+export fn path_exists(path) {
+  return path_exists(path);
+}
+
+export fn remove_file(path) {
+  return remove_file(path);
+}
+
+export fn rename_file(src, dst) {
+  return rename_file(src, dst);
+}
+
+export fn make_dir(path) {
+  return make_dir(path);
+}
+
+export fn remove_dir(path) {
+  return remove_dir(path);
+}

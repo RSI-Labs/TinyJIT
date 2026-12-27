@@ -1,0 +1,5 @@
+async fn slow() {
+  await sleep_async(5000);
+  return 1;
+}
+print(await_timeout(slow(), 10));

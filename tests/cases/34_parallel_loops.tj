@@ -1,0 +1,15 @@
+let sum = 0;
+parallel for (let i = 0; i < 6; i = i + 1) {
+  if (i == 4) { break; }
+  sum = sum + i;
+}
+print(sum);
+let arr = [1, 2, 3, 4];
+parallel foreach (let x in arr) {
+  if (x == 2) { continue; }
+  print(x);
+}
+parallel for (let x in arr) {
+  print(x * 2);
+}
+print("done");

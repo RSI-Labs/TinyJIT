@@ -1,0 +1,9 @@
+fn mul(a, b) {
+  return a * b;
+}
+let i = 0;
+while (i < 10) {
+  mul(i, 2);
+  i = i + 1;
+}
+print(mul(65536, 65536));

@@ -1,0 +1,25 @@
+raw_slice 4 0 0 0 0
+10 -20 300000000 42 i32 i32 i32
+raw_ptr 10 -20 300000000 42
+99
+300000000 42 true
+99 300000000
+2 99 300000000
+77
+true true true
+raw_slice 3 1.5 -2.25 3
+true raw_ptr raw_slice
+1.5
+3 255 1 128
+9000000000 i64
+228
+99 42 <missing>
+2280
+2280
+10 77 true true 4
+raw_ptr true true false true
+true
+44850 5 6
+4 7
+0
+0 0 0 0 0 0

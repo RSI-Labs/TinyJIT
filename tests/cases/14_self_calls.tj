@@ -1,0 +1,30 @@
+// Self-recursive fast path: multiple arguments, >4 arguments (helper fallback)
+// and recursion deep enough to trigger value-stack growth mid-call.
+fn sum3(n, a, b) {
+  if (n <= 0) {
+    return a + b;
+  }
+  return sum3(n - 1, a + n, b + n * 2);
+}
+
+fn pair5(n, a, b, c, d) {
+  if (n <= 0) {
+    return a + b + c + d;
+  }
+  return pair5(n - 1, a + 1, b + 2, c + 3, d + 4);
+}
+
+fn deep(n) {
+  if (n <= 0) {
+    return 1;
+  }
+  return 1 + deep(n - 1);
+}
+
+let i = 0;
+let acc = 0;
+while (i < 20) {
+  acc = acc + sum3(i, 1, 2) + pair5(i, 1, 2, 3, 4) + deep(i * 3);
+  i = i + 1;
+}
+print(acc);

@@ -1,0 +1,13 @@
+coroutine
+start a
+1
+start b
+2
+end a
+2
+end b
+4
+start s
+end s
+10
+21

@@ -1,0 +1,102 @@
+extern struct Vec {
+  x: f64;
+  y: f64;
+}
+extern struct Counter {
+  value: i32;
+  tag: u8;
+}
+extern struct Inner {
+  a: i32;
+  b: i32;
+}
+extern struct Outer {
+  head: i32;
+  inner: Inner;
+  tail: i64;
+}
+
+extern fn tj_test_add_i32(a: i32, b: i32): i32 from "@LIB@";
+extern fn tj_test_add_i64(a: i64, b: u64): i64 from "@LIB@";
+extern fn tj_test_dot(a: Vec, b: Vec): f64 from "@LIB@";
+extern fn tj_test_set_vec(v: Vec, x: f64, y: f64) from "@LIB@";
+extern fn tj_test_mix(a: i32, b: f64, c: f32, d: u64, e: i64): f64
+  from "@LIB@";
+extern fn tj_test_greeting(): cstr from "@LIB@";
+extern fn tj_test_strlen(s: cstr): i32 from "@LIB@";
+extern fn tj_test_counter_get(c: Counter): i32 from "@LIB@";
+extern fn tj_test_outer_sum(o: Outer): i64 from "@LIB@";
+extern fn tj_test_sum_bytes(p: ptr, n: i32): i32 from "@LIB@";
+extern fn tj_test_fill_bytes(p: ptr, n: i32, v: u8) from "@LIB@";
+extern fn tj_test_sum8d(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64,
+                        g: f64, h: f64): f64 from "@LIB@";
+extern fn tj_test_sum8i(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64,
+                        g: i64, h: i64): i64 from "@LIB@";
+extern "c" fn strlen(s: cstr): u64;
+extern fn malloc(n: u64): ptr from "c";
+extern fn free(p: ptr) from "c";
+
+let a: Vec = Vec(3.0, 4.0);
+let b = Vec(2.0, 1.0);
+print(typeof(a), a.x, a.y);
+print(tj_test_add_i32(40, 2));
+print(tj_test_add_i64(10000000000i64, 2));
+print(tj_test_dot(a, b));
+tj_test_set_vec(a, 5.0, 6.0);
+print(a.x, a.y);
+print(tj_test_mix(1, 2.5, 3.5f32, 4i64, 9000000000i64));
+print(tj_test_greeting());
+print(tj_test_strlen("hello"), strlen("world!"));
+
+let c = Counter(10i32, 2u8);
+print(c.value, c.tag, tj_test_counter_get(c));
+c.value = 20i32;
+print(tj_test_counter_get(c));
+
+let o = Outer(5i32, Inner(10i32, 20i32), 100i64);
+print(tj_test_outer_sum(o));
+o.inner.a = 40i32;
+print(o.inner.a, tj_test_outer_sum(o));
+
+fn ffi_loop(n: i32): bool {
+  let p = Vec(3.0, 4.0);
+  let q = Vec(2.0, 1.0);
+  let acc = 0.0;
+  let i = 0i32;
+  while (i < n) {
+    acc = acc + tj_test_dot(p, q);
+    i = i + 1i32;
+  }
+  return acc == 1000.0;
+}
+print(ffi_loop(100i32));
+
+let bytes = byte_array(4);
+bytes[0] = 1u8;
+bytes[1] = 2u8;
+bytes[2] = 3u8;
+bytes[3] = 4u8;
+print(tj_test_sum_bytes(bytes, 4i32));
+tj_test_fill_bytes(bytes, 4i32, 7u8);
+print(bytes[0], bytes[3]);
+let raw_buf: raw_slice<u8> = raw_alloc<u8>(4);
+raw_buf[0] = 2u8;
+raw_buf[1] = 4u8;
+raw_buf[2] = 8u8;
+raw_buf[3] = 12u8;
+print(tj_test_sum_bytes(raw_buf, 4i32));
+tj_test_fill_bytes(raw_buf, 4i32, 5u8);
+print(raw_buf[0], raw_buf[3]);
+raw_free_memory(raw_buf);
+let mem = malloc(16u64);
+print(mem == 0u64);
+tj_test_fill_bytes(mem, 4i32, 9u8);
+print(tj_test_sum_bytes(mem, 4i32));
+let raw_mem_ptr: raw_ptr<u8> = raw_ptr_from_address<u8>(mem);
+let raw_mem: raw_slice<u8> = raw_slice_of(raw_mem_ptr, 4);
+print(raw_mem[0], raw_mem[3]);
+tj_test_fill_bytes(raw_mem, 4i32, 11u8);
+print(tj_test_sum_bytes(raw_mem, 4i32));
+raw_free_memory(raw_mem);
+print(tj_test_sum8d(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0) == 36.0);
+print(tj_test_sum8i(1i64, 2i64, 3i64, 4i64, 5i64, 6i64, 7i64, 8i64));

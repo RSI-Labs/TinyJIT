@@ -1,0 +1,39 @@
+// Preload application for the zygote smoke test.
+module ZState {
+  let value = 10;
+
+  fn add(n) {
+    value = value + n;
+    return value;
+  }
+}
+
+fn add_task(n) {
+  return ZState.add(n);
+}
+
+fn echo_task(a, b, s) {
+  print("echo", a + b, s);
+  return a + b;
+}
+
+fn arg_task(x) {
+  return arg(0) + x;
+}
+
+fn sum_task(n) {
+  let s = 0;
+  let i = 0;
+  while (i < n) {
+    s = s + i;
+    i = i + 1;
+  }
+  return s;
+}
+
+fn fail_task() {
+  throw "zygote boom";
+}
+
+// Prewarm a JIT loop in the zygote parent before any child is forked.
+sum_task(100);

@@ -1,0 +1,11 @@
+// JSON parsing/serialization, MD5 and ECMAScript-compatible number output.
+let src = "{\"a\":47.0,\"b\":-90.0,\"c\":[true,false,null,-0.0,1e-7,1e20,\"x\\n\\\"y\\\"\"],\"d\":{\"z\":1e-6}}";
+let v = json_parse(src);
+let out = json_stringify(v);
+print(out);
+print(md5_hex(out));
+print(md5_hex("abc"));
+print(typeof(v), len(v), v.a == 47.0, v.b == -90.0, len(v.c), v.c[0],
+      v.c[2] == nil);
+let arr = json_parse("[1, 2.5, 43.474709000000132]");
+print(json_stringify(arr));

@@ -1,0 +1,6 @@
+[1, 20, 3] [1, 20, 3] [1, 20, 3, "tail"] 24 3 4
+20 4 ok true nil 5
+{x: [1, 20, 3], n: 10, label: "ok!", flag: true, nothing: nil}
+40 2 array object string int bool nil
+123 nil true <array:3> <object:5>
+[] {} 0 0

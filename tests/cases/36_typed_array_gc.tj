@@ -1,0 +1,34 @@
+let typed = i64_array(64, 0);
+let k = 0;
+while (k < 64) {
+  typed[k] = 10000000000i64 + k;
+  k = k + 1;
+}
+
+let arr = [];
+let i = 0;
+while (i < 120) {
+  if (i % 2 == 0) {
+    arr = append(arr, u8_array(32, i % 256));
+  } else {
+    arr = append(arr, u8_array(1, 1));
+  }
+  i = i + 1;
+}
+i = 0;
+while (i < 120) {
+  if (i % 2 == 0) {
+    arr[i] = nil;
+  }
+  i = i + 1;
+}
+
+let j = 0;
+let acc = 0;
+while (j < 1500) {
+  let t = i32_array(4, j);
+  acc = (acc + len(t) + t[0]) % 1000003;
+  j = j + 1;
+}
+let big = u64_array(64, 1u64);
+print(acc, len(arr), len(big), typed[0], typed[63], big[63]);

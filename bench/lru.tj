@@ -1,0 +1,134 @@
+// Programming Language Benchmarks "lru" in TinyJIT.
+//
+// Inputs: size n (for example: --arg 100 --arg 500000).
+// Uses a direct-index table for keys in [0, size * 10) plus a doubly-linked
+// list of capacity slots, so get/put are O(1) without a hash-map builtin.
+
+let size = arg(0);
+if (size == nil) {
+  size = 100;
+}
+let n = arg(1);
+if (n == nil) {
+  n = 10000;
+}
+
+let mod = size * 10;
+let index = array(mod, -1);
+let prev = array(size, -1);
+let next = array(size, -1);
+let keys = array(size, 0);
+let vals = array(size, 0);
+
+let head = -1;
+let tail = -1;
+let used = 0;
+let hit = 0;
+let missed = 0;
+
+let seed0 = 0i64;
+let seed1 = 1i64;
+let a = 1103515245i64;
+let c = 12345i64;
+let m = 2147483648i64;
+let i = 0;
+
+while (i < n) {
+  // rng0.next() % mod
+  seed0 = (a * seed0 + c) % m;
+  let n0 = seed0 % mod;
+
+  // lru.put(n0, n0)
+  let node = index[n0];
+  if (node == -1) {
+    if (used >= size) {
+      let ev = head;
+      let oldkey = keys[ev];
+      index[oldkey] = -1;
+      let nh = next[ev];
+      head = nh;
+      if (nh != -1) {
+        prev[nh] = -1;
+      } else {
+        tail = -1;
+      }
+      node = ev;
+      keys[node] = n0;
+      vals[node] = n0;
+      index[n0] = node;
+      prev[node] = tail;
+      next[node] = -1;
+      if (tail != -1) {
+        next[tail] = node;
+      } else {
+        head = node;
+      }
+      tail = node;
+    } else {
+      node = used;
+      used = used + 1;
+      keys[node] = n0;
+      vals[node] = n0;
+      index[n0] = node;
+      prev[node] = tail;
+      next[node] = -1;
+      if (tail != -1) {
+        next[tail] = node;
+      } else {
+        head = node;
+      }
+      tail = node;
+    }
+  } else {
+    vals[node] = n0;
+    if (node != tail) {
+      let p = prev[node];
+      let nx = next[node];
+      if (p != -1) {
+        next[p] = nx;
+      } else {
+        head = nx;
+      }
+      if (nx != -1) {
+        prev[nx] = p;
+      }
+      prev[node] = tail;
+      next[node] = -1;
+      next[tail] = node;
+      tail = node;
+    }
+  }
+
+  // rng1.next() % mod
+  seed1 = (a * seed1 + c) % m;
+  let n1 = seed1 % mod;
+
+  // lru.get(n1)
+  node = index[n1];
+  if (node == -1) {
+    missed = missed + 1;
+  } else {
+    hit = hit + 1;
+    if (node != tail) {
+      let p = prev[node];
+      let nx = next[node];
+      if (p != -1) {
+        next[p] = nx;
+      } else {
+        head = nx;
+      }
+      if (nx != -1) {
+        prev[nx] = p;
+      }
+      prev[node] = tail;
+      next[node] = -1;
+      next[tail] = node;
+      tail = node;
+    }
+  }
+
+  i = i + 1;
+}
+
+print(hit);
+print(missed);

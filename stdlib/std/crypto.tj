@@ -1,0 +1,19 @@
+export fn sha256_hex(data) {
+  return sha256_hex(data);
+}
+
+export fn md5_hex(data) {
+  return md5_hex(data);
+}
+
+export fn base64_encode(data) {
+  return base64_encode(data);
+}
+
+export fn base64_decode(data) {
+  return base64_decode(data);
+}
+
+export fn random_bytes(count) {
+  return random_bytes(count);
+}

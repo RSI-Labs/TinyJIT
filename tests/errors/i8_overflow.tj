@@ -1,0 +1,9 @@
+fn inc(x) {
+  return x + 1i8;
+}
+let i = 0;
+while (i < 10) {
+  inc(i8(i));
+  i = i + 1;
+}
+print(inc(127i8));

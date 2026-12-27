@@ -1,0 +1,18 @@
+thread fn task(name, v) {
+  print("start", name);
+  yield v;
+  print("end", name);
+  return v * 2;
+}
+let a = task("a", 1);
+let b = task("b", 2);
+print(typeof(a));
+print(resume(a));
+print(resume(b));
+print(resume(a));
+print(resume(b));
+let s = spawn task("s", 5);
+print(join(s));
+let f = fn(x) { return x * 3; };
+let t = spawn f(7);
+print(await t);

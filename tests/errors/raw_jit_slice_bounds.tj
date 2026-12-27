@@ -1,0 +1,11 @@
+fn rd(xs: raw_slice<int>, i: int): int {
+  return xs[i];
+}
+let s = raw_alloc<int>(2);
+let r = 0;
+let k = 0;
+while (k < 5) {
+  r = rd(s, 0);
+  k = k + 1;
+}
+print(rd(s, 2));

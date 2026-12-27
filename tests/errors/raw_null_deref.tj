@@ -1,0 +1,2 @@
+let p = raw_null<i32>();
+print(p[0]);

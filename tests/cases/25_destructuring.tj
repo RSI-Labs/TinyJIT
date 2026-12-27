@@ -1,0 +1,20 @@
+let [a, b = 20, ...rest] = [1, 2, 3, 4];
+print(a, b, rest);
+let {x, y: z = 9, ...other} = {x: 5, w: 7};
+print(x, z, other);
+let [[p, q], {name, tags: [t0, ...ts]}] =
+    [[1, 2], {name: "n", tags: ["a", "b", "c"]}];
+print(p, q, name, t0, ts);
+let base = {a: 1, b: 2};
+let merged = {...base, b: 3, c: 4};
+print(merged);
+fn add3(a, b, c) { return a + b + c; }
+let args = [10, 20, 30];
+print(add3(...args));
+print([0, ...args, 40]);
+fn combine(a, [b, c] = [5, 6], ...more) {
+  let total = a + b + c;
+  foreach (v in more) { total = total + v; }
+  return total;
+}
+print(combine(1), combine(1, [2, 3], 4, 5));

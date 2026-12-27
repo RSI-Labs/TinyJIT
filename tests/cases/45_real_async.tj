@@ -1,0 +1,67 @@
+// Real event-loop async/await: concurrent timers, combinators, timeout,
+// cancellation, error propagation and automatic event-loop draining.
+async fn work(ms, v) {
+  sleep_async(ms);
+  return v;
+}
+
+let t0 = monotonic_ms();
+let a = work(120, "a");
+let b = work(120, "b");
+let both = await_all([a, b]);
+print(len(both), both[0], both[1], monotonic_ms() - t0 < 220);
+
+let acc = [0];
+async fn accumulate(x, acc) {
+  sleep_async(10);
+  acc[0] = acc[0] + x;
+  return x;
+}
+let t1 = accumulate(2, acc);
+let t2 = accumulate(3, acc);
+let slow = work(100, "slow");
+let fast = work(10, "fast");
+print(await_any([slow, fast]));
+print(task_cancel(slow), task_done(fast));
+let gathered = await_all([t1, t2]);
+print(gathered[0], gathered[1], acc[0]);
+
+async fn boom() { throw "async-boom"; }
+try {
+  await boom();
+} catch (e) {
+  print("caught", e);
+}
+
+async fn hang() { await sleep_async(5000); return 99; }
+let h = hang();
+let tstart = monotonic_ms();
+try {
+  await_timeout(h, 20);
+  print("bad");
+} catch (e) {
+  print("timeout", e, monotonic_ms() - tstart < 1000);
+}
+print(task_done(h), async_pending());
+
+async fn cancel_me() { await sleep_async(5000); return 1; }
+let cm = cancel_me();
+sleep_async(5);
+print(task_cancel(cm), task_done(cm), async_pending());
+
+async fn fire(x, out) {
+  sleep_async(10);
+  out[0] = out[0] + x;
+  return x;
+}
+let fired = [0];
+fire(4, fired);
+fire(5, fired);
+print(run_event_loop(), fired[0]);
+
+async fn auto(x) {
+  sleep_async(10);
+  print("auto", x);
+}
+auto(1);
+print("main-end");

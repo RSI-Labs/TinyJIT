@@ -1,0 +1,12 @@
+// Leaf function called 200 times: compiled at function entry after threshold.
+fn mix(a, b) {
+  return (a * 7 + b * 3) % 1000;
+}
+
+let i = 0;
+let acc = 0;
+while (i < 200) {
+  acc = acc + mix(i, i + 5);
+  i = i + 1;
+}
+print(acc);

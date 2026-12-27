@@ -1,0 +1,50 @@
+// Fused raw_ptr + offset indexing avoids temporary raw_ptr wrapper allocation
+// in JIT hot loops, with cold fallback for non-fast-path cases.
+
+fn fused_int(n: int): int {
+  let a: raw_slice<int> = raw_alloc<int>(n);
+  let p: raw_ptr<int> = raw_ptr_of(a);
+  let i = 0;
+  while (i < n) {
+    (p + i)[0] = i * 7 - 10;
+    i = i + 1;
+  }
+  let sum = 0;
+  i = 0;
+  while (i < n) {
+    sum = sum + (p + i)[0];
+    i = i + 1;
+  }
+  let neg = (p + -1)[2];
+  print(a[0], a[n - 1], sum, neg == a[1]);
+  raw_free_memory(a);
+  return sum;
+}
+
+fn fused_i32(n: int): int {
+  let a: raw_slice<i32> = raw_alloc<i32>(n);
+  let p: raw_ptr<i32> = raw_ptr_of(a);
+  let i = 0;
+  while (i < n) {
+    (p + i)[0] = 300000000i32 + i32(i) * 100000000;
+    i = i + 1;
+  }
+  let sum = 0i32;
+  i = 0;
+  while (i < n) {
+    sum = sum + (p + i)[0];
+    i = i + 1;
+  }
+  print(a[0], a[n - 1], sum, typeof((p + 1)[0]));
+  raw_free_memory(a);
+  return 0;
+}
+
+let total = 0;
+let rep = 0;
+while (rep < 5) {
+  total = total + fused_int(8);
+  total = total + fused_i32(4);
+  rep = rep + 1;
+}
+print(total);
