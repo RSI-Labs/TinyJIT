@@ -7004,7 +7004,7 @@ static bool interp_try_osr(VM *vm, uint32_t fid, uint32_t frame_base,
   /*
    * Give a loop enough interpreted backedges to populate feedback for every
    * site in that loop before compiling.  Short first loops (KMP prefix build
-   * is <= 48 iterations for the benchmark inputs) no longer trigger an early
+   * is <= 48 iterations for short loops) no longer trigger an early
    * OSR compile before the function's later scan loop has executed; those
    * functions instead compile at the normal call entry with complete
    * feedback.  Long single-call loops still enter through OSR after 64

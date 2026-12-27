@@ -2,7 +2,7 @@ fn helper(x) {
   return x * 2 + 1;
 }
 
-fn obj_bench(n) {
+fn obj_test(n) {
   let o1 = {a: 1, b: 2, c: 3, d: 4};
   let o2 = {a: 10, b: 20, c: 30};
   let o3 = {a: 5, b: 6};
@@ -25,7 +25,7 @@ fn obj_bench(n) {
   return s;
 }
 
-fn index_bench(n) {
+fn index_test(n) {
   let normal = array(16, 1);
   let bytes = byte_array(16);
   let s = 0;
@@ -82,7 +82,7 @@ class Counter {
   }
 }
 
-fn misc_bench(n) {
+fn misc_test(n) {
   let add = make_adder(5);
   let s = 0;
   let i = 0;
@@ -95,4 +95,4 @@ fn misc_bench(n) {
   return s;
 }
 
-print(obj_bench(200), index_bench(500), misc_bench(300));
+print(obj_test(200), index_test(500), misc_test(300));

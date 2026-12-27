@@ -22,7 +22,6 @@ tree are authoritative.
   ```sh
   make            # builds ./tj and ./tinyjit-ipc-cli
   make test       # runs tests/run.sh
-  make bench      # self microbenchmarks
   ```
 - **Minimal run**:
   ```sh
@@ -78,8 +77,8 @@ top level.
   `--dump-*` (except `--dump-bytecode`) go to stderr.
 - Exit code is `0` on success; non-zero on compile/type/runtime errors or failed
   Zygote task.
-- JIT defaults to memory-first threshold `64`; agents benchmarking or exercising
-  JIT paths should pass `--jit-threshold 4`. `--no-jit` forces interpreter-only.
+- JIT defaults to memory-first threshold `64`; agents exercising JIT paths
+  should pass `--jit-threshold 4`. `--no-jit` forces interpreter-only.
 - Machine-readable memory/runtime statistics: `--json` (JSON object on stderr) or
   `--stats` (human-readable report). `--gc-end` forces a final compacting GC
   before reporting.
@@ -1688,7 +1687,7 @@ persisted; artifact version/layout changes require incrementing
   `tj_rt_call`. Identity/constant leaf calls inline without a frame.
 - Raw self-recursive functions eligible for native fast recursive entry use
   register args `w0..w3`, decoded `x22/w23/w24`, native slot array at `x20`
-  (`16 + align16(nregs*4)` B frame, 80 B for binarytrees), no per-level VM frame;
+  (`16 + align16(nregs*4)` B frame), no per-level VM frame;
   guard/bounds/type failures call `tj_rt_fast_deopt` to materialize VM frame and
   continue interpreting.
 - Ordinary array, `u8_array`/`byte_array`, `raw_ptr`/`raw_slice` `GETIDX`/`SETIDX`
@@ -1892,11 +1891,11 @@ fn greet_task(name) { print("hello", name); return len(name); }
 
 ## 18. Documentation Map
 
-- [README.md](../README.md) — English project overview, memory/JIT summary and
-  benchmark results.
+- [README.md](../README.md) — English project overview and memory/JIT summary.
 - [docs/AGENT_SPEC.md](AGENT_SPEC.md) — this complete English specification.
-- [docs/LANGUAGE.md](LANGUAGE.md) — detailed Chinese tutorial and grammar
-  reference (legacy long-form).
+- [docs/LANGUAGE.md](LANGUAGE.md) — detailed English tutorial and grammar
+  reference.
+- [docs/LANGUAGE_CN.md](LANGUAGE_CN.md) — Chinese reference version.
 - [docs/DESIGN.md](DESIGN.md) — VM/heap/GC/JIT design internals.
 - [docs/PREVIEW_1.md](PREVIEW_1.md) — preview_1 optimization details.
 - [docs/CONCURRENCY.md](CONCURRENCY.md) — concurrency model and limits.

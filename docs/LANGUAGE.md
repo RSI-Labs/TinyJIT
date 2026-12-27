@@ -1,61 +1,66 @@
-# TinyJIT 语言教程与语法规范
+# TinyJIT Language Tutorial and Syntax Specification
 
-> 适用范围：`tinyjit/preview_1` 当前实现。
+> Applies to: `tinyjit/preview_1` current implementation.
 >
-> 本文分为两部分：
->
-> 1. **教程**：从零开始介绍如何编写 TinyJIT 程序。
-> 2. **语言规范（Spec）**：给出词法、EBNF 语法、类型规则、运行时语义、并发/FFI 边界和标准库参考。
+> This document has three parts:
+> 1. **Tutorial**: writing TinyJIT programs from scratch.
+> 2. **Language specification**: lexical rules, EBNF grammar, type rules,
+>    runtime semantics, concurrency/FFI boundaries and standard library reference.
+> 3. **Reference**: builtins, stdlib modules, CLI options and limitations.
 
-## 目录
+For the agent-oriented all-in-one runtime/protocol specification, also see
+[docs/AGENT_SPEC.md](AGENT_SPEC.md).
 
-- [第一部分：教程](#第一部分教程)
-  - [1. 第一个程序](#1-第一个程序)
-  - [2. 变量、作用域与赋值](#2-变量作用域与赋值)
-  - [3. 值与数值类型](#3-值与数值类型)
-  - [4. 运算符与表达式](#4-运算符与表达式)
-  - [5. 控制流](#5-控制流)
-  - [6. 函数、Lambda 与闭包](#6-函数lambda-与闭包)
-  - [7. 数组、对象、Map、字符串与解构](#7-数组对象map字符串与解构)
-  - [8. Typed Arrays 与 struct array](#8-typed-arrays-与-struct-array)
-  - [9. type、struct 与 class](#9-typestruct-与-class)
-  - [10. 异常处理](#10-异常处理)
-  - [11. 模块、命名空间与 import](#11-模块命名空间与-import)
-  - [12. 正则表达式](#12-正则表达式)
-  - [13. 协程、async/await、线程与并行语法](#13-协程asyncawait线程与并行语法)
-  - [14. C FFI 与内嵌 ARM64 汇编](#14-c-ffi-与内嵌-arm64-汇编)
-- [第二部分：完整语法规范](#第二部分完整语法规范)
-  - [15. 词法规范](#15-词法规范)
-  - [16. EBNF 语法](#16-ebnf-语法)
-  - [17. 值与类型语义](#17-值与类型语义)
-  - [18. 表达式与语句语义](#18-表达式与语句语义)
-  - [19. 模块、类型、异常与运行时语义](#19-模块类型异常与运行时语义)
-  - [20. 并发与 FFI 语义](#20-并发与-ffi-语义)
-- [第三部分：参考手册](#第三部分参考手册)
-  - [21. 内建函数参考](#21-内建函数参考)
-  - [22. 标准库模块](#22-标准库模块)
-  - [23. CLI 选项](#23-cli-选项)
-  - [24. 当前限制与未实现的常见语法](#24-当前限制与未实现的常见语法)
+## Contents
 
-# 第一部分：教程
+- [Part 1: Tutorial](#part-1-tutorial)
+  - [1. First Program](#1-first-program)
+  - [2. Variables, Scope, Assignment](#2-variables-scope-and-assignment)
+  - [3. Values and Numeric Types](#3-values-and-numeric-types)
+  - [4. Operators and Expressions](#4-operators-and-expressions)
+  - [5. Control Flow](#5-control-flow)
+  - [6. Functions, Lambdas and Closures](#6-functions-lambdas-and-closures)
+  - [7. Arrays, Objects, Map, Strings and Destructuring](#7-arrays-objects-map-strings-and-destructuring)
+  - [8. Typed Arrays and Struct Arrays](#8-typed-arrays-and-struct-arrays)
+  - [9. type, struct and class](#9-type-struct-and-class)
+  - [10. Exception Handling](#10-exception-handling)
+  - [11. Modules, Namespaces and import](#11-modules-namespaces-and-import)
+  - [12. Regular Expressions](#12-regular-expressions)
+  - [13. Coroutines, async/await, Threads and Parallel Syntax](#13-coroutines-asyncawait-threads-and-parallel-syntax)
+  - [14. C FFI and Inline ARM64 Assembly](#14-c-ffi-and-inline-arm64-assembly)
+- [Part 2: Complete Syntax Specification](#part-2-complete-syntax-specification)
+  - [15. Lexical Rules](#15-lexical-rules)
+  - [16. EBNF Grammar](#16-ebnf-grammar)
+  - [17. Value and Type Semantics](#17-value-and-type-semantics)
+  - [18. Expression and Statement Semantics](#18-expression-and-statement-semantics)
+  - [19. Module, Type, Exception and Runtime Semantics](#19-module-type-exception-and-runtime-semantics)
+  - [20. Concurrency and FFI Semantics](#20-concurrency-and-ffi-semantics)
+- [Part 3: Reference Manual](#part-3-reference-manual)
+  - [21. Builtin Function Reference](#21-builtin-function-reference)
+  - [22. Standard Library Modules](#22-standard-library-modules)
+  - [23. CLI Options](#23-cli-options)
+  - [24. Current Limitations and Missing Common Syntax](#24-current-limitations-and-missing-common-syntax)
 
-## 1. 第一个程序
+# Part 1: Tutorial
 
-源文件使用 `.tj` 扩展名。顶层语句会自动组成程序入口。
+## 1. First Program
+
+Source files use `.tj`. Top-level statements automatically form the program
+entry.
 
 ```text
 print("hello, TinyJIT");
 ```
 
-运行方式：
+Run:
 
 ```sh
 ./tj hello.tj
-./tj -                  # 从 stdin 读取源码
-./tj --arg 1000 app.tj  # 传整数参数，用 arg() 读取
+./tj -                  # read source from stdin
+./tj --arg 1000 app.tj  # pass integer argument, read with arg()
 ```
 
-一个稍完整的例子：
+A slightly fuller example:
 
 ```text
 fn fib(n) {
@@ -79,29 +84,35 @@ while (i < 10) {
 print(fib(12), p, total);
 ```
 
-说明：
+Notes:
 
-- 顶层 `fn` 的名字全局可见，支持前向调用和相互递归；
-- 函数内部不能再次用 `fn name(...) { ... }` 声明命名函数，但可以用 `fn(...) { ... }` 创建匿名函数值；
-- 每条 `let`、表达式、`return`、`throw`、`break`、`continue`、`yield` 语句以 `;` 结尾；
-- `if`、`while`、`for`、`foreach`、块、函数声明、`class`/`struct`、`module` 本身不需要在块后加分号。
+- Top-level `fn` names are globally visible, supporting forward calls and
+  mutual recursion;
+- Inside function bodies you cannot declare named functions with
+  `fn name(...) { ... }`; use `fn(...) { ... }` to create anonymous function
+  values;
+- Every `let`, expression, `return`, `throw`, `break`, `continue`, `yield`
+  statement ends with `;`;
+- `if`, `while`, `for`, `foreach`, blocks, function declarations, `class`/`struct`,
+  `module` do not need a semicolon after their block.
 
-## 2. 变量、作用域与赋值
+## 2. Variables, Scope and Assignment
 
-变量使用 `let` 声明。没有 `const`、`var` 或隐式变量声明。
+Variables are declared with `let`. There is no `const`, `var` or implicit
+variable declaration.
 
 ```text
 let a = 1;
-let b: f64 = 2.5;   // 可选类型标注
-let c;              // 未初始化时为 nil
+let b: f64 = 2.5;   // optional type annotation
+let c;              // uninitialized is nil
 {
-  let a = 99;       // 块级作用域，允许遮蔽外层同名变量
+  let a = 99;       // block scope, shadowing outer name allowed
   print(a);
 }
 print(a);           // 1
 ```
 
-赋值使用单个 `=`：
+Assignment uses a single `=`:
 
 ```text
 let x = 0;
@@ -112,37 +123,37 @@ let obj = {v: 1};
 obj.v = 42;
 ```
 
-注意：
+Notes:
 
-- 没有 `+=`、`-=`、`++`、`--` 等复合赋值/自增运算符；
-- 同一作用域重复声明同名变量是编译错误；
-- 局部变量、循环变量和 `catch` 变量都有块级作用域；
-- 闭包捕获变量时遵循下一节和图 6 节描述的捕获槽语义。
+- No `+=`, `-=`, `++`, `--` or other compound assignment/increment operators;
+- Redeclaring the same name in one scope is a compile error;
+- Local variables, loop variables and `catch` variables have block scope;
+- Closure capture follows snapshot capture-slot semantics (see Section 6.3).
 
-## 3. 值与数值类型
+## 3. Values and Numeric Types
 
-### 3.1 基本值
+### 3.1 Basic Values
 
-| 类型 | 示例 | 说明 |
+| Type | Example | Notes |
 | --- | --- | --- |
-| `nil` | `nil` | 空值，也是唯一和 `false` 一起被视为假的值之一 |
-| `bool` | `true`, `false` | 布尔值 |
-| `int` | `42`, `-7` | 默认 29-bit 有符号整数，范围 `-268435456 .. 268435455` |
-| `i8` / `i16` / `i32` / `i64` | `127i8`, `9000000000i64` | 固定宽度有符号整数 |
-| `u8` / `u16` / `u32` / `u64` | `255u8`, `10u64` | 固定宽度无符号整数 |
-| `f32` / `f64` | `3.14f32`, `3.14` | IEEE-754 单/双精度浮点；无后缀浮点默认 `f64` |
-| `string` | `"abc"` | 不可变字节串，可包含 `\0` |
-| `array` | `[1, "x", true]` | 定长混合值数组 |
-| `object` | `{x: 1, y: 2}` | 紧凑字段对象；键在编译期确定 |
-| `map` | `map("a", 1)` | 动态键值字典，可增删任意 key |
-| `function` | `fn(x) { return x; }` | 一等函数/闭包 |
-| `typed array` | `byte_array(16)` | 单块连续原始数值数组 |
-| `raw_ptr<T>` | `raw_null<i32>()` | 无长度裸地址句柄，元素类型 `T` 必须是具体数值类型 |
-| `raw_slice<T>` | `raw_alloc<i32>(8)` | `(addr, len)` 裸内存视图；底层内存不受 GC 管理 |
-| `regex` | `/^a+b$/i` | 正则值 |
-| `coroutine` | `gen(3)` | 协程/任务句柄 |
+| `nil` | `nil` | null value; one of only two falsy values, along with `false` |
+| `bool` | `true`, `false` | boolean |
+| `int` | `42`, `-7` | default 29-bit signed integer, range `-268435456 .. 268435455` |
+| `i8`/`i16`/`i32`/`i64` | `127i8`, `9000000000i64` | fixed-width signed integers |
+| `u8`/`u16`/`u32`/`u64` | `255u8`, `10u64` | fixed-width unsigned integers |
+| `f32`/`f64` | `3.14f32`, `3.14` | IEEE-754 single/double; unsuffixed float is `f64` |
+| `string` | `"abc"` | immutable byte string, may contain `\0` |
+| `array` | `[1, "x", true]` | fixed-length mixed-value array |
+| `object` | `{x: 1, y: 2}` | compact field object; keys fixed at compile time |
+| `map` | `map("a", 1)` | dynamic key/value dictionary; arbitrary keys can be added/removed |
+| `function` | `fn(x) { return x; }` | first-class function/closure |
+| `typed array` | `byte_array(16)` | single contiguous raw numeric array |
+| `raw_ptr<T>` | `raw_null<i32>()` | bare address handle with no length; element type `T` must be a concrete numeric type |
+| `raw_slice<T>` | `raw_alloc<i32>(8)` | `(addr, len)` raw memory view; underlying memory is not GC-managed |
+| `regex` | `/^a+b$/i` | regex value |
+| `coroutine` | `gen(3)` | coroutine/task handle |
 
-`typeof(x)` 返回类型名字符串。典型结果包括：
+`typeof(x)` returns a type-name string. Typical results include:
 
 ```text
 typeof(1)             // "int"
@@ -159,11 +170,12 @@ typeof(/a/)           // "regex"
 typeof(fn() {})       // "function"
 ```
 
-用户定义的 `class`/`struct` 实例是 `object`；`map` 的 `typeof` 也是 `"object"`，但类型标注中可以使用 `map` 类型。
+User `class`/`struct` instances are `object`; `map` `typeof` is also `"object"`,
+but annotations can use `map`.
 
-### 3.2 数值字面量
+### 3.2 Numeric Literals
 
-整数：
+Integers:
 
 ```text
 42
@@ -178,7 +190,7 @@ typeof(fn() {})       // "function"
 18446744073709551615u64
 ```
 
-浮点：
+Floating point:
 
 ```text
 3.14
@@ -187,11 +199,10 @@ typeof(fn() {})       // "function"
 3f64
 ```
 
-只支持十进制数字；不支持 `0x` 十六进制、`0b` 二进制、`0o` 八进制和数字分隔符 `_`。负号是一元运算符，不是字面量的一部分。
+Only decimal digits; no `0x` hex, `0b` binary, `0o` octal or `_` separators.
+Negative sign is a unary operator, not part of the literal.
 
-### 3.3 类型转换
-
-显式转换函数：
+### 3.3 Type Conversion
 
 ```text
 int(x)
@@ -200,66 +211,71 @@ u8(x) u16(x) u32(x) u64(x)
 f32(x) f64(x)
 ```
 
-规则：
+Rules:
 
-- 浮点转整数向零截断；
-- 超出目标整数范围、NaN 或无穷大转整数会报运行时错误；
-- 整数溢出、无符号下溢、整数除零/模零都是运行时错误；
-- 浮点除零不报错，遵循 IEEE-754，产生 `inf`/`nan`；
-- 混合数值运算会自动提升类型：同符号取较宽类型；有符号/无符号混合提升到能容纳两者的有符号类型；`u64` 与有符号整数混合运算需要显式转换。
+- Float-to-int truncates toward zero;
+- Out-of-range, NaN or infinity to integer is a runtime error;
+- Integer overflow, unsigned underflow, integer divide/modulo by zero are runtime
+  errors;
+- Float divide by zero follows IEEE-754 (`inf`/`nan`);
+- Mixed numeric arithmetic promotes: same signedness -> wider type; signed/
+  unsigned mix -> signed type able to hold both; mixing `u64` with signed needs
+  explicit conversion.
 
-## 4. 运算符与表达式
+## 4. Operators and Expressions
 
-### 4.1 运算符
+### 4.1 Operators
 
 ```text
-+  -  *  /  %         算术
-== != <  <= >  >=     比较
-&& || !               逻辑运算
--                     一元负号
++  -  *  /  %          arithmetic
+== != <  <= >  >=     comparison
+&& || !               logical operators
+-                      unary negation
 ```
 
-没有语言级位运算符、三元运算符 `?:` 或 `**`；位运算可以通过 `asm(...)` 进行。
+No language-level bitwise operators, ternary `?:` or `**`; use `asm(...)` for
+bit operations.
 
-### 4.2 优先级（从低到高）
+### 4.2 Precedence (low to high)
 
-| 优先级 | 运算符 | 结合性 |
+| Precedence | Operators | Associativity |
 | ---: | --- | --- |
-| 1 | `=` | 右结合，仅支持 `ident` / `index` / `prop` 作为左值 |
-| 2 | `||` | 左结合，短路，结果为 `bool` |
-| 3 | `&&` | 左结合，短路，结果为 `bool` |
-| 4 | `==` `!=` | 左结合 |
-| 5 | `<` `<=` `>` `>=` | 左结合 |
-| 6 | `+` `-` | 左结合 |
-| 7 | `*` `/` `%` | 左结合 |
-| 8 | 一元 `-` `!` `await` `yield` `spawn` | 右结合 |
-| 9 | 调用 `f(...)`、索引 `a[i]`、属性 `a.b` | 左结合 |
+| 1 | `=` | right-associative; lvalue only `ident` / `index` / `prop` |
+| 2 | `||` | left, short-circuit, result `bool` |
+| 3 | `&&` | left, short-circuit, result `bool` |
+| 4 | `==` `!=` | left |
+| 5 | `<` `<=` `>` `>=` | left |
+| 6 | `+` `-` | left |
+| 7 | `*` `/` `%` | left |
+| 8 | unary `-` `!` `await` `yield` `spawn` | right |
+| 9 | call `f(...)`, index `a[i]`, property `a.b` | left |
 
-### 4.3 真值与逻辑
+### 4.3 Truthiness and Logic
 
-只有 `nil` 和 `false` 为假，其他值都为真，包括 `0`、`""`、`[]`、`{}`。
+Only `nil` and `false` are falsy; everything else is truthy, including `0`, `""`,
+`[]`, `{}`.
 
 ```text
 print(!nil, !false, !true, !0); // true true false false
-print(false && (1 / 0 == 0));   // false，右侧不执行
-print(true || (1 / 0 == 0));    // true，右侧不执行
+print(false && (1 / 0 == 0));   // false, RHS not evaluated
+print(true || (1 / 0 == 0));    // true, RHS not evaluated
 ```
 
-`&&`/`||` 的结果会被规范化成 `bool`，不是返回原始操作数。
+`&&`/`||` normalize result to `bool`, not the original operand.
 
-### 4.4 比较与字符串拼接
+### 4.4 Comparison and String Concatenation
 
 ```text
 print(1 == 1, "a" == "a", "ab" + "cd");
 ```
 
-- `+` 对两个数值做加法，对两个字符串做拼接，其他情况报错；
-- 数值比较支持不同数值类型之间的精确比较；
-- 字符串按内容比较；
-- 数组、对象、Map 等引用类型按身份比较；
-- 浮点 NaN 不等于自身。
+- `+` adds two numbers or concatenates two strings; other types error;
+- Numeric comparison is exact across numeric types;
+- Strings compare by content;
+- Arrays, objects, Maps and other reference types compare by identity;
+- Floating `NaN` is not equal to itself.
 
-## 5. 控制流
+## 5. Control Flow
 
 ### 5.1 if / else
 
@@ -273,19 +289,15 @@ if (x > 0) {
 }
 ```
 
-### 5.2 while、break 与 continue
+### 5.2 while, break, continue
 
 ```text
 let i = 0;
 let total = 0;
 while (i < 10) {
   i = i + 1;
-  if (i % 2 == 0) {
-    continue;
-  }
-  if (i == 9) {
-    break;
-  }
+  if (i % 2 == 0) { continue; }
+  if (i == 9) { break; }
   total = total + i;
 }
 print(total);
@@ -293,7 +305,7 @@ print(total);
 
 ### 5.3 for
 
-经典三段式：
+Classic three-part form:
 
 ```text
 let out = [];
@@ -303,7 +315,7 @@ for (let i = 0; i < 5; i = i + 1) {
 print(out);
 ```
 
-初始化部分可以省略或使用表达式：
+The initialization part may be omitted or use an expression:
 
 ```text
 for (;;) {
@@ -311,9 +323,9 @@ for (;;) {
 }
 ```
 
-### 5.4 foreach 与 for-in
+### 5.4 foreach and for-in
 
-以下写法都对应可迭代循环：
+All of the following forms are iterable loops:
 
 ```text
 foreach (let x in [10, 20, 30]) {
@@ -321,7 +333,7 @@ foreach (let x in [10, 20, 30]) {
 }
 
 foreach (x in "abc") {
-  print(x);              // 每次得到单字节字符串
+  print(x);              // each time yields a one-byte string
 }
 
 foreach let x in [1, 2] {
@@ -337,16 +349,16 @@ for x in [1, 2, 3] {
 }
 ```
 
-`foreach` 可遍历：
+`foreach` can traverse:
 
-- 普通数组；
-- typed array；
-- 字符串（按字节遍历，元素为单字节字符串）；
-- Map（按内部键值顺序遍历 key）。
+- ordinary arrays;
+- typed arrays;
+- strings (iterated by byte, yielding one-byte strings);
+- Maps (iterating keys in internal key/value order).
 
-`seq_get(seq, i)` 对数组/typed array/字符串/Map 按索引取值。
+`seq_get(seq, i)` retrieves by index from arrays/typed arrays/strings/Maps.
 
-### 5.5 parallel 循环语法
+### 5.5 parallel Loop Syntax
 
 ```text
 let sum = 0;
@@ -354,23 +366,22 @@ parallel for (let i = 0; i < 6; i = i + 1) {
   if (i == 4) { break; }
   sum = sum + i;
 }
-
 parallel foreach (let x in [1, 2, 3]) {
   if (x == 2) { continue; }
   print(x);
 }
 ```
 
-`parallel` 只能直接出现在 `for` / `foreach` 前面。当前单 VM 实现按确定性顺序执行，并保留并行提示；不要把普通共享堆变量当作跨线程共享状态。
+`parallel` may only precede `for`/`foreach`. Current single-VM implementation
+executes deterministically in order and keeps a parallel hint; do not treat
+ordinary shared heap variables as cross-thread shared state.
 
-## 6. 函数、Lambda 与闭包
+## 6. Functions, Lambdas and Closures
 
-### 6.1 顶层函数与递归
+### 6.1 Top-Level Functions and Recursion
 
 ```text
-fn add(a, b) {
-  return a + b;
-}
+fn add(a, b) { return a + b; }
 
 fn fact(n: int): int {
   if (n <= 1) { return 1; }
@@ -378,9 +389,9 @@ fn fact(n: int): int {
 }
 ```
 
-返回值类型可以用 `: T` 或 `-> T` 标注，两者等价。
+Return type may be written `: T` or `-> T`; equivalent.
 
-### 6.2 一等函数与 Lambda
+### 6.2 First-Class Functions and Lambdas
 
 ```text
 let double = fn(x) { return x * 2; };
@@ -389,7 +400,7 @@ let apply = fn(f, x) { return f(x); };
 print(double(4), apply(double, 5), apply(sqrt, 16));
 ```
 
-命名函数也可以作为值传递：
+Named functions can also be passed as values:
 
 ```text
 fn add(a, b) { return a + b; }
@@ -397,13 +408,12 @@ let f = add;
 print(f(2, 3));
 ```
 
-### 6.3 闭包
+### 6.3 Closures
 
 ```text
 fn make_adder(n) {
   return fn(x = 1) { return x + n; };
 }
-
 fn make_counter() {
   let c = 0;
   return fn(step = 1) {
@@ -411,48 +421,44 @@ fn make_counter() {
     return c;
   };
 }
-
 let add5 = make_adder(5);
 let counter = make_counter();
 print(add5(10));
 print(counter(), counter(4), counter());
 ```
 
-当前实现的闭包语义：
+Closure semantics:
 
-- 函数值以紧凑闭包对象保存捕获槽；
-- 闭包捕获创建时的值快照；
-- 闭包内部对捕获变量的写回只更新该闭包自己的捕获槽；
-- 不创建多个闭包共享的可变 upvalue。
+- Function values store capture slots in a compact closure object;
+- Closure captures a value snapshot at creation time;
+- Writes to captured variables update only that closure's own capture slot;
+- No shared mutable upvalue across multiple closures is created.
 
-### 6.4 默认参数、可变参数与参数解构
+### 6.4 Default Parameters, Variadics and Parameter Destructuring
 
 ```text
 fn sum(a = 1, b = 2, ...rest) {
   let total = a + b;
-  foreach (v in rest) {
-    total = total + v;
-  }
+  foreach (v in rest) { total = total + v; }
   return total;
 }
-
 fn combine(a, [b, c] = [5, 6], ...more) {
   return a + b + c + len(more);
 }
-
 print(sum(), sum(5), sum(1, 2, 3, 4));
 print(combine(1), combine(1, [2, 3], 4, 5));
 ```
 
-规则：
+Rules:
 
-- 默认参数只在调用方**省略**该参数时求值；显式传入 `nil` 不会被当成“省略”；
-- `...rest` 必须是最后一个参数，不能有默认值；
-- 参数默认值只在需要时求值；
-- 参数可以写类型标注：`fn f(x: f64 = 1.0): f64 { ... }`；
-- 参数解构使用 `[a, b]` 或 `{x, y}` 模式。
+- Default expressions evaluate only when caller **omits** the argument; explicit
+  `nil` is not omission;
+- `...rest` must be the last parameter and has no default;
+- Defaults are evaluated lazily;
+- Params may be annotated: `fn f(x: f64 = 1.0): f64 { ... }`;
+- Param destructuring uses `[a, b]` or `{x, y}` patterns.
 
-### 6.5 调用时的展开
+### 6.5 Call Spread
 
 ```text
 fn add3(a, b, c) { return a + b + c; }
@@ -460,25 +466,26 @@ let args = [10, 20, 30];
 print(add3(...args));
 ```
 
-调用参数支持 `...expr` spread；spread 会构造紧凑参数数组并通过动态调用路径执行。
+Call arguments support `...expr` spread; spread builds a compact argument array
+and goes through the dynamic call path.
 
-## 7. 数组、对象、Map、字符串与解构
+## 7. Arrays, Objects, Map, Strings and Destructuring
 
-### 7.1 数组
+### 7.1 Arrays
 
 ```text
 let a = [1, 2, 3];
-let b = a;             // 引用别名
+let b = a;             // reference alias
 b[1] = 20;
 print(a[1]);           // 20
-
-let c = append(a, 4);  // 返回新数组，不修改 a
+let c = append(a, 4);  // returns new array, a unchanged
 print(len(a), len(c));
 ```
 
-普通数组是定长的；`append` 返回新数组。索引必须是整数类型，越界会报运行时错误。
+Ordinary arrays are fixed-length; `append` returns a new array. Indices must be
+integer types; out of range is a runtime error.
 
-### 7.2 对象字面量
+### 7.2 Object Literals
 
 ```text
 let x = 5;
@@ -487,16 +494,18 @@ let o = {x, y, "static": true};
 print(o.x, o.y, o["static"]);
 ```
 
-静态对象字面量支持：
+Static object literals support:
 
-- `key: value`；
-- 标识符简写 `{x, y}`；
-- 字符串键 `{"static": true}`；
-- 关键字作为属性名；
-- 展开 `...expr`；
-- 计算属性 `[expr]: value`（会触发动态 Map 表示）。
+- `key: value`;
+- identifier shorthand `{x, y}`;
+- string keys `{"static": true}`;
+- keywords as property names;
+- spread `...expr`;
+- computed properties `[expr]: value` (triggers dynamic Map representation).
 
-如果程序对对象使用字符串键动态访问/新增字段，或对象字面量包含计算属性，编译器会使用动态 `HJ_MAP` 表示，从而支持任意新字段：
+If a program dynamically accesses/adds string keys on an object or its literal
+has computed properties, the compiler uses dynamic `HJ_MAP`, supporting arbitrary
+new fields:
 
 ```text
 let k = "answer";
@@ -505,7 +514,7 @@ o["extra"] = 7;
 print(o[k], o.name, o["extra"], len(o));
 ```
 
-### 7.3 Map 字典
+### 7.3 Map Dictionary
 
 ```text
 let m = map("a", 1, "b", 2);
@@ -515,15 +524,15 @@ map_delete(m, "a");
 print(len(m));
 ```
 
-Map 支持：
+Map supports:
 
-- `map(k1, v1, k2, v2, ...)` 构造；
-- `map_set/get/has/delete/keys/values`；
-- `len`；
-- 字符串 key 按内容比较，数值 key 按数值比较；
-- 对象/Map 混合展开 `{...obj, ...map, c: 3}`。
+- `map(k1, v1, k2, v2, ...)` construction;
+- `map_set/get/has/delete/keys/values`;
+- `len`;
+- string keys compare by content, numeric keys by numeric value;
+- mixed object/Map spread `{...obj, ...map, c: 3}`.
 
-### 7.4 解构与展开
+### 7.4 Destructuring and Spread
 
 ```text
 let [a, b = 20, ...rest] = [1, 2, 3, 4];
@@ -536,19 +545,19 @@ let merged = {...base, b: 3, c: 4};
 let arr2 = [0, ...[1, 2], 3];
 ```
 
-解构支持：
+Destructuring supports:
 
-- 数组模式 `[a, b = default, ...rest]`；
-- 对象模式 `{x, y: alias = default, ...rest}`；
-- 嵌套模式；
-- 函数参数模式（`fn f([a, b], {x}) { ... }`）；
-- 对象/数组/调用参数的 `...spread`。
+- array patterns `[a, b = default, ...rest]`;
+- object patterns `{x, y: alias = default, ...rest}`;
+- nested patterns;
+- function parameter patterns (`fn f([a, b], {x}) { ... }`);
+- `...spread` in objects/arrays/call arguments.
 
-对象 rest 和展开结果仍使用紧凑对象或 Map，不引入通用 hash table。
+Object rest/spread still yields compact objects or Maps, no generic hash table.
 
-### 7.5 字符串
+### 7.5 Strings
 
-字符串不可变，按字节计长，可包含 NUL：
+Strings are immutable, byte-length, may contain NUL:
 
 ```text
 let s = "a\nb";
@@ -558,23 +567,25 @@ print(str_count("aaaa", "aa"));
 print(str_replace("a-b-c", "-", ":"));
 ```
 
-常用操作：`len`、`char_code`、`str_slice`、`str_find`、`str_count`、`str_replace`、`str()`、`+` 拼接、`foreach` 遍历、`seq_get` 按字节取单字符字符串。
+Common operations: `len`, `char_code`, `str_slice`, `str_find`, `str_count`,
+`str_replace`, `str()`, `+` concat, `foreach`, `seq_get` by byte.
 
-## 8. Typed Arrays 与 struct array
+## 8. Typed Arrays and Struct Arrays
 
-### 8.1 Typed Array 构造器
+### 8.1 Typed Array Constructors
 
-Typed array 把元素按原始宽度连续存储在一个紧凑堆对象中，不逐元素分配。
+Typed arrays store elements contiguously at raw width in one compact heap object,
+no per-element allocation.
 
-| 构造器 | 元素类型 | 每元素 |
+| Constructor | Element type | Bytes/element |
 | --- | --- | ---: |
-| `int_array(n[, fill])` | `int`（29-bit） | 4 B |
-| `i8_array` / `i16_array` / `i32_array` / `i64_array` | 有符号整数 | 1 / 2 / 4 / 8 B |
-| `u8_array` / `u16_array` / `u32_array` / `u64_array` | 无符号整数 | 1 / 2 / 4 / 8 B |
-| `f32_array` / `f64_array` | IEEE-754 浮点 | 4 / 8 B |
+| `int_array(n[, fill])` | `int` (29-bit) | 4 B |
+| `i8_array`/`i16_array`/`i32_array`/`i64_array` | signed integer | 1/2/4/8 B |
+| `u8_array`/`u16_array`/`u32_array`/`u64_array` | unsigned integer | 1/2/4/8 B |
+| `f32_array`/`f64_array` | IEEE-754 float | 4/8 B |
 | `byte_array(n[, fill])` | `u8` | 1 B |
 
-别名：
+Aliases:
 
 ```text
 byte_array      == u8_array
@@ -593,43 +604,39 @@ float32_array   == f32_array
 float64_array   == f64_array
 ```
 
-示例：
+Examples:
 
 ```text
 let flags = byte_array(1024);
 flags[7] = 1;
-
 let a = i32_array([1, -2, 300000000]);
 let b = u8_array(4, 255);
 let c = f64_array(2, 1.25);
 let d = i64_array(u32_array([1, 2, 3]));
-
 print(flags[7], len(a), a[2], c[0]);
 ```
 
-构造器形式：
+Constructor forms:
 
-- 一参数 `X_array(n)`：长度 `n`，填零；
-- 二参数 `X_array(n, fill)`：长度 `n`，检查并转换 `fill`；
-- 参数是数组/typed array/字符串时：复制并转换元素。
+- `X_array(n)`: length `n`, zero-filled;
+- `X_array(n, fill)`: length `n`, check/convert `fill`;
+- argument is array/typed array/string: copy and convert elements.
 
-读写规则：
+Read/write rules:
 
-- 读取元素按声明宽度返回相应数值类型；
-- 写入做范围检查并写回原始字节；
-- `append` 返回新的同类型 typed array；
-- `seq_slice` 返回同类型切片；
-- 支持 `foreach`、`len`、`seq_get`、`seq_get_opt`、`print`、`str`、`json_stringify`、`[...ta]` 展开；
-- `typeof` 返回具体类型名，例如 `"u8_array"`、`"i32_array"`、`"f64_array"`。
+- Reads return the declared numeric type at width;
+- Writes range-check and write raw bytes;
+- `append` returns a new same-type typed array;
+- `seq_slice` returns same-type slice;
+- Supports `foreach`, `len`, `seq_get`, `seq_get_opt`, `print`, `str`,
+  `json_stringify`, `[...ta]` spread;
+- `typeof` returns concrete type name, e.g. `"u8_array"`, `"i32_array"`,
+  `"f64_array"`.
 
-### 8.2 Struct/Class 数组类型标注
+### 8.2 Struct/Class Array Type Annotations
 
 ```text
-struct Point {
-  x: int;
-  y: int;
-}
-
+struct Point { x: int; y: int; }
 let pts: Point[] = [Point(1, 2), Point(3, 4)];
 let same: struct Point[] = pts;
 let grid: Point[][] = [[Point(1, 2)]];
@@ -642,7 +649,8 @@ fn sum_points(ps: Point[]): int {
 }
 ```
 
-`T[]` / `[T]` 在运行时递归检查数组元素；普通数组存储对象引用，元素本身是紧凑堆对象。类型别名也支持：
+`T[]` / `[T]` recursively check array elements at runtime; ordinary arrays store
+object references (elements are compact heap objects). Type aliases also work:
 
 ```text
 type Score = int;
@@ -650,202 +658,214 @@ type Scores = [Score];
 type Points = struct Point[];
 ```
 
-### 8.3 Raw Memory：`raw_ptr<T>` 与 `raw_slice<T>`
+### 8.3 Raw Memory: `raw_ptr<T>` and `raw_slice<T>`
 
-普通数组、typed array 和对象都在 GC 管理的紧凑堆上；GC 可以移动它们，并自动回收。
-当需要把大块缓冲区交给 C、避免 GC 扫描/分配开销，或希望手动控制生命周期时，使用
-**非 GC 裸内存**接口：
+Ordinary arrays, typed arrays and objects live on the GC compact heap; GC may
+move and reclaim them. To hand large buffers to C, avoid GC scanning/allocation
+overhead, or manually control lifetime, use **non-GC raw memory**:
 
 ```text
-raw_alloc<i32>(n)              // calloc 分配并清零 n 个 T，返回 raw_slice<T>
-raw_null<i32>()                // 空 raw_ptr<T>
+raw_alloc<i32>(n)              // calloc n zeroed T, returns raw_slice<T>
+raw_null<i32>()                // null raw_ptr<T>
 raw_ptr_of(slice)              // raw_slice<T> -> raw_ptr<T>
-raw_slice_of(ptr, len)         // raw_ptr<T> + 长度 -> raw_slice<T>
-raw_ptr_from_address<i32>(u64) // FFI/u64 地址 -> raw_ptr<T>
-raw_slice_from_address<i32>(u64, len) // 地址 + 长度 -> raw_slice<T>
-raw_address(raw)               // raw_ptr/raw_slice -> u64 地址
-raw_free_memory(raw)           // 手动 free 地址并把该 wrapper 的地址清空为 0
+raw_slice_of(ptr, len)         // raw_ptr<T> + length -> raw_slice<T>
+raw_ptr_from_address<i32>(u64) // FFI/u64 address -> raw_ptr<T>
+raw_slice_from_address<i32>(u64, len) // address + length -> raw_slice<T>
+raw_address(raw)               // raw_ptr/raw_slice -> u64 address
+raw_free_memory(raw)           // manual free; zero this wrapper's address
 ```
 
-两种类型：
-
-| 类型 | 别名 | 内容 | 索引检查 | 可用操作 |
+| Type | Alias | Content | Bounds check | Allowed operations |
 | --- | --- | --- | --- | --- |
-| `raw_ptr<T>` | `raw_memory_ptr<T>` | 仅 64-bit 地址，无长度 | **不检查边界**（只检查 null/地址溢出） | `p[i]` 读写、`p +/- int`、`==`/`!=`、传 FFI `ptr`、`raw_slice_of(p, len)` |
-| `raw_slice<T>` | `raw_memory_slice<T>` | 64-bit 地址 + 长度 | `s[i]` 做 `0 <= i < len` 检查，越界报运行时错误 | `s[i]` 读写、`len(s)`、`foreach`、`seq_get`/`seq_get_opt`、转 `raw_ptr_of(s)`、传 FFI `ptr` |
+| `raw_ptr<T>` | `raw_memory_ptr<T>` | 64-bit address only | **none** (only null/address overflow) | `p[i]`, `p +/- int`, `==`/`!=`, FFI `ptr`, `raw_slice_of(p, len)` |
+| `raw_slice<T>` | `raw_memory_slice<T>` | 64-bit address + length | `0 <= i < len`, out-of-range errors | `s[i]`, `len(s)`, `foreach`, `seq_get`/`seq_get_opt`, `raw_ptr_of(s)`, FFI `ptr` |
 
-`raw_memory_ptr<T>` 与 `raw_memory_slice<T>` 是 `raw_ptr<T>` / `raw_slice<T>` 的
-完全别名：只是类型名更直观，编译结果、运行时 wrapper（4 cells / 16 B）和性能完全一致。
+`raw_memory_ptr<T>` and `raw_memory_slice<T>` are complete aliases of `raw_ptr<T>` /
+`raw_slice<T>`: they are simply more intuitive type names, with identical compilation
+results, runtime wrappers (4 cells / 16 B), and performance.
 
-元素类型 `T` 必须是具体数值类型：`int`、`i8`、`i16`、`i32`、`i64`、`u8`、`u16`、
-`u32`、`u64`、`f32`、`f64`（也支持解析到这些类型的 `type` 别名）。不能是 `string`、
-`array`、struct/class 或 `any`；`raw_alloc<Point>(2)` 在编译期报错。
+Element type `T` MUST be concrete numeric: `int`, `i8`, `i16`, `i32`, `i64`,
+`u8`, `u16`, `u32`, `u64`, `f32`, `f64` (also `type` aliases resolving to them).
+Not `string`, `array`, struct/class or `any`; `raw_alloc<Point>(2)` is a compile-
+time error.
 
-示例：
+Example:
 
 ```text
-let s: raw_slice<i32> = raw_alloc<i32>(4);   // 4 个 i32，初始为 0
+let s: raw_slice<i32> = raw_alloc<i32>(4);
 s[0] = 10;
 s[1] = -20;
 s[2] = 300000000i32;
-print(len(s), s[0], s[2]);                   // 4 10 300000000
-
+print(len(s), s[0], s[2]);                  // 4 10 300000000
 let p: raw_ptr<i32> = raw_ptr_of(s);
-p[1] = 99;                                   // raw_ptr 不检查长度，调用者负责
-print(s[1], p[3]);                           // 99 0
-
-let p2: raw_ptr<i32> = p + 2;                // 按元素宽度前进：地址 + 2*4 B
-print(p2[0]);                                // 300000000
+p[1] = 99;
+print(s[1], p[3]);                          // 99 0
+let p2: raw_ptr<i32> = p + 2;
+print(p2[0]);                               // 300000000
 print(p + 1 == p + 1, raw_address(raw_null<i32>()) == 0u64);
-
 let tail: raw_slice<i32> = raw_slice_of(p2, 2);
 print(len(tail), tail[0], tail[1]);          // 2 300000000 0
-
 let sum = 0;
 foreach (v in s) { sum = sum + v; }
 print(seq_get(s, 1), seq_get_opt(s, 99));    // 99 <missing>
-
-raw_free_memory(s);                          // 手动释放，GC 不会回收这块内存
+raw_free_memory(s);
 ```
 
-内存模型与限制：
+Memory model and limits:
 
-- `raw_alloc<T>(n)` 用宿主 `calloc` 分配**非移动、非 GC 扫描**的内存；`raw_slice<T>` /
-  `raw_ptr<T>` 值本身仍是 4 B `TjValue`，其 wrapper 位于 GC 堆中，占 4 cells（16 B：
-  header、raw marker、64-bit 地址）。GC 搬迁 wrapper 时只更新引用，不改写底层 malloc
-  地址，所以裸内存指针不会悬空。
-- **不能把 GC 堆内对象的地址保存成 `raw_ptr`**：普通数组、typed array、字符串、对象、
-  struct/class、C struct 的载荷都可能被 GC 移动或回收。`raw_ptr_of(slice)` 只接受
-  `raw_alloc`/`raw_slice_from_address` 产生的裸内存视图。
-- `raw_free_memory(raw)` 直接调用 `free(addr)` 并把传入 wrapper 的地址清为 0；它不知道
-  其他别名（`raw_ptr_of` 得到的指针、`raw_slice_of` 得到的视图等）。调用者必须保证
-  同一块内存只释放一次、释放后不再通过任何别名访问；重复释放或使用悬空指针是未定义
-  行为。GC 不会自动释放 raw memory，忘记调用会泄漏。
-- `raw_ptr` 的索引/指针加减只检查 null、整数索引、地址溢出；不检查分配大小。指针
-  加减和索引按元素宽度缩放；`raw_slice` 的 `len`/索引检查只覆盖视图声明的长度，不能
-  验证真实分配大小（例如 `raw_slice_from_address`）。
-- `raw_slice` 支持 `len`、索引、`foreach`、`seq_get`/`seq_get_opt`；`raw_ptr` 没有
-  长度，因此 `len(raw_ptr)` 在编译期/运行时都会报错，`foreach` 也不接受 `raw_ptr`。
-  `append`、`seq_slice`、`array_concat`、`json_stringify` 明确不支持 raw memory
-  （不会复制或序列化裸地址）；需要复制时在循环中逐元素读取到普通数组/typed array。
-- FFI 的 `ptr` 参数与 extern struct 的 `ptr` 字段直接接受 `raw_ptr`/`raw_slice`，
-  传入内部 64-bit 地址；C 返回的 `ptr` 仍是 `u64`，用
-  `raw_ptr_from_address<T>(addr)` / `raw_slice_from_address<T>(addr, len)` 转成带类型
-  的 raw 视图（不要与 GC 堆地址混用）。
-- `Target` 不匹配会被静态类型检查拒绝：例如
-  `let s: raw_slice<i32> = raw_alloc<i64>(2);` 报
-  `type error: value does not match type 'raw_slice<i32>' (got 'raw_slice<i64>')`。
-- `typeof` 返回 `"raw_ptr"` / `"raw_slice"`（不包含元素宽度；元素宽度由静态标注/wrapper
-  marker 保存，读取元素时返回对应的 `int/i32/i64/f32/f64/...` 值）。
-- JIT：`raw_slice` 的 `len()` 可走内联 header count；`int/i8/i16/u8/u16/i32/u32/f32`
-  元素的 `raw_ptr`/`raw_slice` `GETIDX`/`SETIDX` 有内联 fast path（marker/kind/非负
-  tag-0 索引/非空地址/`raw_slice` bounds guard + 直接 load/store，2-cell 数值对象
-  内联分配）；raw_ptr/raw_slice 反馈进入 guarded loop specialization（循环头校验
-  marker/kind/非空地址/length 并提升 base/len），函数入口可一次性解码 raw 参数到
-  `x22/w23/w24` 供整个函数复用，`(p + off)[idx]` 可融合为直接 base+scaled-index
-  访问以消除临时 raw_ptr wrapper 分配；满足条件的简单 raw 自递归函数使用 native
-  fast recursive entry（参数走 `w0..w3`、已解码 base/len 走 `x22/w23`、局部值放
-  native stack slot，不再为每层递归建立 VM frame；边界 guard/越界/类型错误通过
-  `tj_rt_fast_deopt` 物化 VM 帧回退解释器）；`i64/u64/f64` 元素、负索引/宽索引、
-  指针加减和 raw 相等比较回退共享冷路径 helper，解释器与 JIT 输出完全一致。
-- 线程/进程：`pthread` 参数深拷贝时复制的是裸地址值（不复制底层内存）；跨线程访问
-  raw 内存需由调用者通过 `atomic`/手动同步保证互斥与生命周期。Zygote fork 后父子
-  进程拥有独立的地址空间 COW；不要把 raw 地址当作跨进程共享内存或跨进程指针。
-- 类型标注：`raw_ptr<T>`、`raw_slice<T>`、`raw_memory_ptr<T>`、
-  `raw_memory_slice<T>` 可用于 `let`、函数参数/返回值和 module/class 字段；裸
-  `raw_ptr`/`raw_slice`（不带 `<T>`）只做 wrapper 种类检查，不检查元素宽度，需要严格
-  元素类型时始终写 `<T>`。
+- `raw_alloc<T>(n)` uses host `calloc` non-moving, non-GC-scanned memory;
+  `raw_slice<T>`/`raw_ptr<T>` values are still 4 B `TjValue`, wrapper on GC heap
+  takes 4 cells (16 B: header, raw marker, 64-bit address). Moving wrapper updates
+  references only, never rewrites underlying malloc address, so raw pointers do
+  not dangle from wrapper moves.
+- **Never store addresses of GC heap objects into `raw_ptr`**: ordinary arrays,
+  typed arrays, strings, objects, struct/class and C struct payloads may move or
+  be reclaimed. `raw_ptr_of(slice)` only accepts raw memory views created by
+  `raw_alloc`/`raw_slice_from_address`.
+- `raw_free_memory(raw)` calls `free(addr)` and zeroes passed wrapper's address;
+  it does not know other aliases (`raw_ptr_of`, `raw_slice_of`). Caller MUST
+  guarantee one free per memory and no alias access afterward; double-free or
+  dangling is UB. GC never auto-frees raw memory; forgetting leaks.
+- `raw_ptr` indexing/arithmetic only checks null, integer index, address
+  overflow; no allocation size check. Pointer arithmetic/indexing scales by
+  element width; `raw_slice` `len`/index checks cover declared view length only,
+  not real allocation size (e.g. `raw_slice_from_address`).
+- `raw_slice` supports `len`, indexing, `foreach`, `seq_get`/`seq_get_opt`;
+  `raw_ptr` has no length, so `len(raw_ptr)` errors and `foreach` rejects
+  `raw_ptr`. `append`, `seq_slice`, `array_concat`, `json_stringify` reject raw
+  memory; copy element-by-element into an ordinary array/typed array if needed.
+- FFI `ptr` params and extern-struct `ptr` fields accept `raw_ptr`/`raw_slice`
+  passing internal 64-bit address; C-returned `ptr` is `u64`, convert via
+  `raw_ptr_from_address<T>` / `raw_slice_from_address<T>` (never mix with GC heap
+  addresses).
+- Static type checking rejects mismatched element types, e.g.
+  `let s: raw_slice<i32> = raw_alloc<i64>(2);` ->
+  `type error: value does not match type 'raw_slice<i32>' (got 'raw_slice<i64>')`.
+- `typeof` returns `"raw_ptr"`/`"raw_slice"` (no element width); width stored in
+  static annotation/wrapper marker, reads return corresponding numeric value.
+- JIT: `raw_slice.len()` inlines header count; raw `GETIDX/SETIDX` inline fast
+  paths for `int/i8/i16/u8/u16/i32/u32/f32` elements (marker/kind/non-negative
+  tag-0 index/non-null address/`raw_slice` bounds guard + direct load/store,
+  2-cell numeric inline allocation); raw feedback enters guarded loop
+  specialization hoisting base/len; function entry can decode raw params once
+  into `x22/w23/w24`; `(p + off)[idx]` fuses eliminating temporary wrapper;
+  qualifying simple raw self-recursive functions use native fast recursive entry
+  (register args, decoded base/len in `x22/w23`, native stack slots, no per-level
+  VM frame; boundary guard/bounds/type errors deopt via `tj_rt_fast_deopt`).
+  `i64/u64/f64` elements, negative/wide indices, pointer arithmetic/comparison
+  fall back to shared cold helpers with identical interpreter results.
+- Threads/processes: pthread deep copy copies bare address value, not underlying
+  memory; cross-thread raw access needs caller synchronization/lifetime
+  management. Zygote fork gives parent/child COW-independent address spaces; do
+  not use raw addresses as cross-process shared memory/pointers.
+- Annotations: `raw_ptr<T>`, `raw_slice<T>`, `raw_memory_*` usable on `let`,
+  function params/returns, module/class fields; bare `raw_ptr`/`raw_slice`
+  without `<T>` check wrapper kind only, not element width. Use `<T>` for strict
+  element typing.
 
-## 9. type、struct 与 class
+## 9. type, struct and class
 
-### 9.1 类型别名与标注
+### 9.1 Type Aliases and Annotations
 
 ```text
 type Score = int;
 type ScoreList = [Score];
-
 let s: Score = 42;
 let xs: ScoreList = [1, 2, 3];
 let maybe: ?Score = nil;
 ```
 
-类型标注可以用于：
+Type annotations may be used on:
 
-- `let x: T = ...`；
-- 函数/lambda 参数和返回值：`fn f(x: int): int { ... }` 或 `fn f(x: int) -> int { ... }`；
-- `struct`/`class` 字段；
-- 参数解构、变量解构。
+- `let x: T = ...`;
+- function/lambda parameters and returns:
+  `fn f(x: int): int { ... }` or `fn f(x: int) -> int { ... }`;
+- `struct`/`class` fields;
+- parameter destructuring and variable destructuring.
 
-内建类型名：
+Builtin type names:
 
-`any`、`number`、`float`、`int`、`i8/i16/i32/i64`、`u8/u16/u32/u64`、`f32/f64`、`bool`、`string`、`array`、`object`、`map`、`function`、`task<T>`、`coroutine<T>`、`raw_ptr<T>`、`raw_slice<T>`、`nil`。
+`any`, `number`, `float`, `int`, `i8/i16/i32/i64`, `u8/u16/u32/u64`,
+`f32/f64`, `bool`, `string`, `array`, `object`, `map`, `function`, `task<T>`,
+`coroutine<T>`, `raw_ptr<T>`, `raw_slice<T>`, `nil`.
 
-复合写法：
+Compound forms:
 
-- `T[]`、`[T]`：数组；
-- `?T`：可空；
-- `array<T>`、`optional<T>`、`task<T>`、`coroutine<T>`：泛型风格标注；
-  `async fn` 调用推导为 `task<T>`，`coroutine`/含 `yield` 的 `thread` 调用推导为
-  `coroutine<T>`，`await` 解包为 `T`；
-- `raw_ptr<T>` / `raw_memory_ptr<T>`、`raw_slice<T>` / `raw_memory_slice<T>`：
-  裸内存指针/切片，元素类型 `T` 必须是具体数值类型；
-- `byte_array`、`u8_array`、`i32_array`、`f64_array` 等 typed array 类型名；
-- `struct Point`、`class Counter`、`M.Item` 等限定类型名。
+- `T[]`, `[T]`: array;
+- `?T`: nullable;
+- `array<T>`, `optional<T>`, `task<T>`, `coroutine<T>`: generic-style
+  annotations; `async fn` calls infer `task<T>`, `coroutine`/yield-thread calls
+  infer `coroutine<T>`, `await` unwraps to `T`;
+- `raw_ptr<T>` / `raw_memory_ptr<T>`, `raw_slice<T>` / `raw_memory_slice<T>`:
+  raw pointer/slice, `T` concrete numeric;
+- typed array type names `byte_array`, `u8_array`, `i32_array`, `f64_array`, etc.;
+- qualified type names `struct Point`, `class Counter`, `M.Item`.
 
-### 9.1.1 强制静态类型检查与类型推导（始终开启）
+### 9.1.1 Mandatory Static Type Checking and Inference (Always On)
 
-类型检查不是可选 lint，也不是只在运行时生效：每次编译（包括 `tj --check`、
-`--no-jit`、JIT 运行、IPC/Zygote 预加载）都会在解析完成后、标量替换和字节码生成之前
-执行强制静态类型检查与类型推导 pass。检查失败会在编译期报
-`type error: ...`，不会启动 VM。
+Type checking is not optional lint or runtime-only: every compilation (including
+`tj --check`, `--no-jit`, JIT runs, IPC/Zygote preload) runs a mandatory static
+type checking/inference pass after parsing, before scalar replacement and
+bytecode generation. Failure reports `type error: ...` at compile time and never
+starts the VM.
 
-推导规则：
+Inference rules:
 
-- 无标注 `let`/解构变量：从初始化表达式推导；空数组元素先视为未知，后续赋值/`append`
-  保持可行的动态元素类型；
-- 表达式：字面量、变量、算术/比较/逻辑、索引、属性、数组/对象字面量、lambda、
-  `await`/`spawn`/`yield` 都会推导出静态类型；async 函数调用类型为 `task<返回类型>`，
-  coroutine/含 yield thread 为 `coroutine<返回类型>`，`await_all` 保持元素任务的结果类型；
-- 函数：显式参数/返回标注直接采用；未标注参数结合默认值、调用点实参多轮迭代推导；
-  未标注返回值根据所有 `return` 表达式迭代推导；相互递归/前向调用最多 6 轮不动点；
-- class/struct/FFI：字段、构造器参数、method 签名、类名类型、FFI 标量与 C struct
-  参数/返回值都会纳入检查；
-- 模块/命名空间：模块变量、函数、class、子模块和限定类型 `M.Item[]` 均参与推导与查找。
+- Unannotated `let`/destructuring variables infer from initializer; empty array
+  elements start unknown and remain a viable dynamic element type across later
+  assignments/`append`;
+- Expressions infer static types for literals, variables, arithmetic/comparison/
+  logic, indexing, properties, array/object literals, lambdas, `await`/`spawn`/
+  `yield`; async call type `task<return type>`, coroutine/yield-thread
+  `coroutine<return type>`, `await_all` preserves element task result type;
+- Functions: explicit param/return annotations used directly; unannotated params
+  iteratively inferred from defaults and call-site arguments; unannotated return
+  from all `return` expressions; mutual recursion/forward calls up to a 6-round
+  fixed point;
+- class/struct/FFI: fields, constructor params, method signatures, class-name
+  types, FFI scalars and C struct params/returns included;
+- modules/namespaces: module variables, functions, classes, submodules and
+  qualified types `M.Item[]` participate in inference/lookup.
 
-强制检查规则：
+Mandatory checks:
 
-- 显式标注必须静态兼容，并且保持运行时的精确数值种类语义：不做隐式转换或窄化，
-  `let x: i32 = 1;` 会报错（普通 `1` 是 `int`），必须写 `1i32` 或 `i32(1)`；
-- 赋值（变量/数组元素/对象字段/class 与 FFI 字段）必须与目标类型兼容；无标注数值
-  局部变量可在重新赋值时跨数值种类拓宽（如 `let x = 0; x = i32(41) + 1i32;`），
-  因为运行时允许同一槽位保存不同的数值种类；
-- 函数/lambda 实参与返回值、算术/比较/`+` 拼接、整数索引、解构形状、
-  class/FFI 字段缺失、未知函数/变量、非函数调用和常见 builtin 参数错误都会在
-  编译期被拒绝；
-- 动态边界采用渐进式策略：`any` 标注、无法确定的内部未知类型（动态对象/Map、
-  OS/FFI 动态返回值、类型冲突后拓宽的未标注参数等）允许通过静态检查，但仍保留
-  运行时的 `type_check`/参数与返回检查，作为动态值的最后一道防线。
+- Explicit annotations must be statically compatible and preserve exact runtime
+  numeric-kind semantics with no implicit conversion/narrowing:
+  `let x: i32 = 1;` errors (plain `1` is `int`); write `1i32` or `i32(1)`;
+- Assignments to variables/array elements/object fields/class and FFI fields must
+  match target type; unannotated numeric locals may widen across numeric kinds on
+  reassignment (e.g. `let x = 0; x = i32(41) + 1i32;`), matching runtime slot
+  semantics;
+- Function/lambda arguments and returns, arithmetic/comparison/`+` concat,
+  integer indices, destructuring shapes, missing class/FFI fields, unknown
+  functions/variables, non-function calls and common builtin argument errors are
+  rejected at compile time;
+- Dynamic boundaries are progressive: `any`, unknown internal types (dynamic
+  objects/Maps, OS/FFI dynamic returns, unannotated params widened after
+  conflicts) pass static checks but retain runtime `type_check`/argument/return
+  checks as the final guard.
 
-示例：
+Examples:
 
 ```text
 let x = 1;
-x = "bad";             // 编译期 type error
+x = "bad";             // compile-time type error
 
 fn twice(x: int): int { return x * 2; }
-twice("bad");          // 编译期 type error
+twice("bad");          // compile-time type error
 
 fn add(a, b) { return a + b; }
-let sum = add(2, 3);   // 推导为 int
-sum = "bad";           // 编译期 type error
+let sum = add(2, 3);   // inferred int
+sum = "bad";           // compile-time type error
 
-let ok: ?int = nil;    // 可空标注接受 nil
+let ok: ?int = nil;    // nullable accepts nil
 let y: any = 1;
-y = "dynamic";         // any 边界允许，运行时动态处理
+y = "dynamic";         // allowed by any boundary, handled dynamically
 ```
 
-这个 pass 的临时类型图、形状、签名和作用域都分配在编译期 arena 中，编译完成即释放，
-不会增加生成的字节码、`Program` 元数据、VM 内存或运行时堆占用。
+The entire pass uses a compile-time arena for type graph/shape/signature/scope,
+freed at compile end; it adds no bytecode, `Program` metadata, VM memory or
+runtime heap usage.
 
 ### 9.2 struct
 
@@ -855,14 +875,15 @@ struct Point {
   y: f64 = 1.5;
 }
 
-let p = Point(2.0);       // y 使用默认值 1.5
+let p = Point(2.0);       // y uses default 1.5
 let q = new Point(2.0, 3.0);
 print(p.x, p.y, q.x, q.y);
 ```
 
-没有显式 `init` 时，`struct` 构造器按字段声明顺序接收位置参数；字段默认值在参数省略时生效。
+Without an explicit `init`, the `struct` constructor takes positional arguments in
+field declaration order; field defaults apply when arguments are omitted.
 
-字段成员：
+Field members:
 
 ```text
 struct Segment {
@@ -878,50 +899,44 @@ print(seg.a.x + seg.b.y);
 ```text
 class Counter {
   value: int = 0;
-
   fn init(start: int = 0): int {
     this.value = start;
     return start;
   }
-
   fn inc(by: int = 1): int {
     this.value = this.value + by;
     return this.value;
   }
-
   fn get(): int { return this.value; }
 }
-
 let c = new Counter(10);
 let d: Counter = Counter(1);
 print(c.get(), c.inc(), c.inc(5), d.get());
 ```
 
-规则：
+Rules:
 
-- 构造方法名可以是 `init`、`constructor` 或与类名相同；
-- 也可以写方法简写 `inc(by = 1) { ... }`；
-- `new Name(...)` 与 `Name(...)` 都可创建实例；
-- 方法通过 `this` 访问实例字段；
-- 创建时确定字段/方法形状，并设置隐藏 `__class` 字段用于类型标注检查；
-- 没有继承、`super`、`static`、`private`/`protected` 或运算符重载语法。
+- Constructor name may be `init`, `constructor` or the class name;
+- Method shorthand `inc(by = 1) { ... }` allowed;
+- Both `new Name(...)` and `Name(...)` construct instances;
+- Methods access fields through `this`;
+- Creation fixes field/method shape and sets hidden `__class` field for type
+  annotations;
+- No inheritance, `super`, `static`, `private`/`protected` or operator overloading
+  syntax.
 
-## 10. 异常处理
+## 10. Exception Handling
 
 ```text
 fn risky(x) {
-  if (x < 0) {
-    throw "negative";
-  }
+  if (x < 0) { throw "negative"; }
   return x * 2;
 }
-
 try {
   print(risky(-1));
 } catch (e) {
   print("caught", e);
 }
-
 try {
   risky(1);
 } catch {
@@ -929,53 +944,47 @@ try {
 }
 ```
 
-规则：
+Rules:
 
-- 语法是 `try { ... } catch (e) { ... }`，`catch` 可省略变量：`catch { ... }`；
-- 没有 `finally`；
-- `throw value;` 可抛出任意值；
-- `return`/`break`/`continue` 离开 `try` 块时会自动弹出异常处理帧；
-- 只有显式 `throw` 会被 `catch` 捕获；普通运行时错误（如整数溢出、越界、类型错误）通过 VM 运行时错误通道处理，不会被当作可恢复异常；
-- 未捕获的 `throw` 报 `uncaught throw` 运行时错误。
+- Syntax `try { ... } catch (e) { ... }`; catch binding optional `catch { ... }`;
+- No `finally`;
+- `throw value;` throws any value;
+- `return`/`break`/`continue` leaving `try` automatically pop handler frames;
+- Only explicit `throw` is catchable; ordinary runtime errors (integer overflow,
+  out-of-bounds, type error) use the VM runtime-error path, not catchable
+  exceptions;
+- Uncaught `throw` reports `uncaught throw`.
 
-## 11. 模块、命名空间与 import
+## 11. Modules, Namespaces and import
 
 ### 11.1 module / namespace
 
 ```text
 module Math {
   let base: int = 10;
-
-  fn add(a: int, b: int = 2): int {
-    return a + b + base;
-  }
-
-  fn set_base(v: int) {
-    base = v;
-  }
-
+  fn add(a: int, b: int = 2): int { return a + b + base; }
+  fn set_base(v: int) { base = v; }
   namespace Deep {
     fn square(x: int): int { return x * x; }
   }
 }
-
 print(Math.add(1), Math.Deep.square(6));
 Math.set_base(20);
 print(Math.add(0));
 ```
 
-`namespace` 是 `module` 的同义关键字。模块成员可以包含 `let`、`fn`、`class`、`struct`、嵌套模块；内部 `let` 成为模块对象的可变字段，函数会捕获模块对象。也支持点分声明：
+`namespace` is a synonym keyword for `module`. Module members include `let`,
+`fn`, `class`, `struct`, nested modules; internal `let` becomes a mutable module
+object field, functions capture the module object. Dotted declarations work:
 
 ```text
-module A.B {
-  fn f() { return 1; }
-}
+module A.B { fn f() { return 1; } }
 print(A.B.f());
 ```
 
 ### 11.2 import / export
 
-支持以下静态导入形式：
+Static import forms:
 
 ```text
 import "lib.tj";
@@ -985,14 +994,14 @@ import * as Helpers from "sub/helper.tj";
 import { add, base as b } from "lib.tj";
 ```
 
-以及字面量动态形式（在编译期展开为模块值）：
+Literal dynamic form (compile-time expanded to module value):
 
 ```text
 let lib = import("lib.tj");
 let lib2 = import("sub/helper.tj");
 ```
 
-导出声明使用 `export` 前缀：
+Exports use `export` prefix:
 
 ```text
 export fn add(a, b) { return a + b; }
@@ -1000,15 +1009,18 @@ export let base = 10;
 export struct Pair { a: int; b: int; }
 ```
 
-导入规则：
+Import rules:
 
-- `import` 在源文件预处理/编译阶段展开，文件、stdin 和编译 API 共用这一逻辑；
-- 相对路径相对于当前源文件；stdin 相对于当前工作目录；
-- 导入文件被包装为模块对象，支持嵌套导入；
-- 裸包名按 `TJ_PATH` 的 `:` 分隔目录、`stdlib/`、可执行文件旁 `stdlib/` 查找；
-- 字面量 `import("...")` 会返回模块对象；非字面量动态路径在编译期报错。
+- `import` expands during preprocessing/compilation; files, stdin and compile
+  APIs share this logic;
+- Relative paths resolve against current source file; stdin against cwd;
+- Imported file wraps as a module object; nested imports supported;
+- Bare package names resolve through `:`-separated `TJ_PATH` dirs, `stdlib/`,
+  then `stdlib/` beside executable;
+- Literal `import("...")` returns module object; non-literal dynamic paths are
+  compile-time errors.
 
-仓库自带标准库模块：
+Stdlib modules:
 
 ```text
 import "std/fs" as FS;
@@ -1017,9 +1029,7 @@ import { join } from "std/path";
 import "std/crypto" as Crypto;
 ```
 
-## 12. 正则表达式
-
-正则字面量写法：
+## 12. Regular Expressions
 
 ```text
 let re = /^a+b$/i;
@@ -1031,15 +1041,18 @@ print(regex_replace(/([a-z]+)([0-9]+)/g, "a1 b22", "$2:$1"));
 print(regex_split(/,+/, "a,,b,c"));
 ```
 
-支持 flags：
+Supported flags:
 
-- `i`：忽略大小写；
-- `g`：全局匹配/替换；
-- `m`：多行。
+- `i`: case-insensitive;
+- `g`: global match/replace;
+- `m`: multiline.
 
-相关 builtin：`regex(...)`、`regex_match`、`regex_search`、`regex_find`、`regex_index`、`regex_replace`、`regex_split`。实现基于 POSIX `regcomp`/`regexec`，每次调用编译并释放正则，不常驻缓存。
+Related builtins: `regex(...)`, `regex_match`, `regex_search`, `regex_find`,
+`regex_index`, `regex_replace`, `regex_split`. The implementation is based on
+POSIX `regcomp`/`regexec`; each call compiles and frees the regex, with no
+resident cache.
 
-## 13. 协程、async/await、线程与并行语法
+## 13. Coroutines, async/await, Threads and Parallel Syntax
 
 ### 13.1 coroutine / yield
 
@@ -1053,66 +1066,66 @@ coroutine fn gen(n) {
   }
   return -1;
 }
-
 let c = gen(3);
 print(resume(c));          // 0
 print(send(c, 5));         // got 5 / 10
 print(coroutine_done(c));  // false
 ```
 
-规则：
-
-- `coroutine fn f(...) {}` 或 `coroutine f(...) {}` 声明协程；
-- 调用时只创建 fiber 句柄，不立即执行函数体；
-- `yield expr` 是表达式，也可以写 `yield;` 或 `let x = yield expr;`；
-- `resume(c[, value])` / `send(c, value)` 恢复协程；
-- `coroutine_done(c)` 查询是否结束；
-- 协程当前是单线程协作式 fiber，不会抢占 CPU。
+- `coroutine fn f(...) {}` or `coroutine f(...) {}` declares coroutine;
+- Calling only creates fiber handle, body not run immediately;
+- `yield expr` is an expression (`yield;` or `let x = yield expr;` allowed);
+- `resume(c[, value])` / `send(c, value)` resumes;
+- `coroutine_done(c)` queries finished state;
+- Single-thread cooperative fiber, no preemption.
 
 ### 13.2 async / await
 
 ```text
 async fn leaf(x) { return x * x; }
-async fn mid(x) {
-  return await leaf(x) + await leaf(x + 1);
-}
-
+async fn mid(x) { return await leaf(x) + await leaf(x + 1); }
 let task = mid(3);
 print(await task);   // 25
-print(await 9);      // 9，普通值原样返回
+print(await 9);      // 9, ordinary value passes through
 let lam = async fn(x) { return x + 1; };
 print(await lam(10));
-
-let a = leaf(2);
-let b = leaf(3);
+let a = leaf(2); let b = leaf(3);
 print(await_all([a, b]));        // [4, 9]
 print(await_timeout(mid(9), 100));
 ```
 
-规则：
+Rules:
 
-- `async fn f(...) {}` / `async f(...)` 声明 async 函数；调用立即返回任务句柄并把任务
-  排入事件循环 ready queue，由调度器自动推进，而不是只靠 `await` 手动驱动；
-- `await expr` 对任务句柄协作式等待至完成并返回结果；对普通值直接返回该值；等待
-  pthread 句柄时在 async 任务内等待 per-VM self-pipe 完成通知（无定时轮询）；
-- 被等待任务抛出的错误（包括原始 `throw` 值和运行时错误文本）会在 `await` 处重新抛出，
-  可被 `try/catch` 捕获；没有观察者的后台任务错误会在事件循环 drain / 程序退出时报错；
-- 任务遇到 `await`、`sleep_async`/`sleep_ms`、async socket/HTTP/fd 等待时挂起并让出
-  CPU；任务体是单线程非抢占式协作调度，CPU 死循环仍会阻塞同一 VM；
-- 调度器使用 kqueue（macOS）/epoll（Linux），同时跟踪 task 完成、timer deadline 和
-  fd 可读/可写；无 ready task、timer、fd 可推进剩余等待任务时报 `async deadlock`；
-- `async fn(...) { ... }` 可作为 lambda；async 函数也可作为 class method、module 成员
-  和闭包使用；
-- 顶层代码结束后会自动 drain 剩余 async/spawn 任务；`run_event_loop([timeout_ms])`
-  可在中途排空事件循环并返回完成的任务数，timeout 到点会返回并保留剩余任务；
-- 组合器：`await_all(tasks)` 返回全部结果数组；`await_any(tasks)`/`await_race(tasks)`
-  返回最先完成者；`await_timeout(task, ms)`/`with_timeout` 超时抛出 `"await timeout"`
-  并取消目标链；`task_done(task)` 查询完成；`task_cancel(task)` 取消任务并级联取消其
-  子任务与当前 await 目标；`async_pending()` 返回已调度未结束任务数；`sleep_async(ms)`
-  / `async_sleep(ms)` 是可等待 timer；
-- `await_all` / `await_any` 不会自动取消其余任务；需要时显式调用 `task_cancel`；
-- 类型标注：`task<T>` 表示 async 任务句柄，`coroutine<T>` 表示 coroutine / yield-thread
-  句柄；`await` 静态结果类型为 `T`。
+- `async fn f(...) {}` / `async f(...)` declares async function; calling returns a
+  task handle immediately and enqueues it in the event-loop ready queue, driven
+  automatically (not only by manual `await`);
+- `await expr` cooperatively waits for a task handle and returns result; ordinary
+  values return as-is; waiting on pthread handle inside async waits for per-VM
+  self-pipe completion (no polling);
+- Errors thrown by awaited tasks (original throw value or runtime error text) are
+  rethrown at `await`, catchable with `try/catch`; unobserved background errors
+  are reported at event-loop drain/program exit;
+- Tasks suspend/yield on `await`, `sleep_async`/`sleep_ms`, async socket/HTTP/fd
+  waits; single-thread non-preemptive, CPU infinite loop blocks same VM;
+- Scheduler uses kqueue (macOS)/epoll (Linux), tracking task completion, timer
+  deadlines and fd readability/writability; if no ready task/timer/fd can advance
+  remaining waiters it reports `async deadlock`;
+- `async fn(...) { ... }` works as lambda; async functions also as class method,
+  module member and closure;
+- After top-level code ends remaining async/spawn tasks are auto-drained;
+  `run_event_loop([timeout_ms])` drains midway and returns number of completed
+  tasks, timeout returns preserving remaining;
+- Combinators: `await_all(tasks)` returns all results array;
+  `await_any(tasks)`/`await_race(tasks)` returns first completed;
+  `await_timeout(task, ms)`/`with_timeout` throws `"await timeout"` and cancels
+  target chain; `task_done(task)` queries completion; `task_cancel(task)` cancels
+  and cascade-cancels child tasks and current await target; `async_pending()`
+  returns scheduled unfinished task count; `sleep_async(ms)`/`async_sleep(ms)` is
+  awaitable timer;
+- `await_all`/`await_any` do not auto-cancel remaining tasks; call `task_cancel`
+  explicitly when needed;
+- Type annotations: `task<T>` for async task handle, `coroutine<T>` for
+  coroutine/yield-thread handle; `await` static type is `T`.
 
 ### 13.3 thread / spawn / join
 
@@ -1123,7 +1136,6 @@ thread fn task(name, v) {
   print("end", name);
   return v * 2;
 }
-
 let a = task("a", 1);
 let b = task("b", 2);
 print(resume(a));   // start a / 1
@@ -1132,38 +1144,35 @@ print(resume(a));   // end a / 2
 print(resume(b));   // end b / 4
 ```
 
-- 函数体含 `yield` 的 `thread fn` 保持协作式 fiber；
-- 不含 `yield` 的 `thread fn` 自动升级为真正的 POSIX pthread；
-- `spawn f(args)` 用函数值创建已调度的 fiber 任务并返回句柄；任务由事件循环自动推进，
-  可用 `await` / `join` 等待结果；
-- `join(task)` 等待 fiber 或 pthread 并返回结果。
+- `thread fn` containing `yield` stays cooperative fiber;
+- `thread fn` without `yield` automatically upgrades to real POSIX pthread;
+- `spawn f(args)` creates scheduled fiber task from function value, returns
+  handle; event loop advances it, wait with `await`/`join`;
+- `join(task)` waits for fiber or pthread and returns result.
 
-### 13.4 真正的 pthread
+### 13.4 Real pthreads
 
 ```text
 let counter = atomic(0);
-
 pthread fn worker(n, counter) {
   let i = 0;
-  while (i < n) {
-    atomic_add(counter, 1);
-    i = i + 1;
-  }
+  while (i < n) { atomic_add(counter, 1); i = i + 1; }
   return n * 2;
 }
-
 let h1 = worker(500, counter);
 let h2 = pthread worker(700, counter);
 print(pthread_join(h1), join(h2), atomic_load(counter));
 ```
 
-- `pthread fn` / `pthread f(args)` / `pthread_spawn` / `pthread_create` 使用 POSIX `pthread_create`，可真正利用多核；
-- 每个 worker 有独立 VM、堆、GC 和值栈；
-- 参数、闭包捕获、数组/对象等跨线程时按值深拷贝，普通堆对象不共享；
-- worker 之间通过 `atomic`、`mutex`、`cond` 句柄共享同步状态；
-- worker 错误在 `join`/`pthread_join` 时重新抛出。
+- `pthread fn` / `pthread f(args)` / `pthread_spawn` / `pthread_create` use POSIX
+  `pthread_create`, truly multi-core;
+- Each worker has independent VM, heap, GC, value stack;
+- Arguments, closure captures, arrays/objects deep-copied across threads; no
+  ordinary heap sharing;
+- Workers share synchronization state through `atomic`/`mutex`/`cond` handles;
+- Worker errors rethrown at `join`/`pthread_join`.
 
-同步 API：
+Sync API:
 
 ```text
 let a = atomic(0);
@@ -1192,9 +1201,9 @@ pthread_yield()
 pthread_sleep_ms(ms)
 ```
 
-也提供兼容别名 `pthread_mutex_*`、`pthread_cond_*`、`pthread_create`。
+Also compatibility aliases `pthread_mutex_*`, `pthread_cond_*`, `pthread_create`.
 
-## 14. C FFI 与内嵌 ARM64 汇编
+## 14. C FFI and Inline ARM64 Assembly
 
 ### 14.1 extern struct
 
@@ -1208,7 +1217,8 @@ let v = Vec(3.0, 4.0);
 print(v.x, v.y);
 ```
 
-`extern struct` 按 C ABI 自然对齐布局映射为原生字节对象。支持嵌套 struct 和字段读写：
+`extern struct` maps to a native byte object with C ABI natural alignment. It
+supports nested structs and field reads/writes:
 
 ```text
 extern struct Inner { a: i32; b: i32; }
@@ -1230,21 +1240,23 @@ let mem = malloc(16u64);
 free(mem);
 ```
 
-语法变体：
+Syntax variants:
 
 ```text
 extern fn name(params): ReturnType from "library";
 extern "library" fn name(params): ReturnType;
-extern fn name(params): ReturnType;     // 默认在当前进程符号中查找
+extern fn name(params): ReturnType;     // default: current process symbols
 ```
 
-FFI 支持类型：`i8/i16/i32/i64/u8/u16/u32/u64/f32/f64/ptr/cstr/bool/void` 以及 extern struct 参数/嵌套 struct。常用别名包括 `int`→`i32`、`uint`→`u32`、`double`→`f64`、`float`→`f32`、`char`→`i8` 等。
+Supported FFI types: `i8/i16/i32/i64/u8/u16/u32/u64/f32/f64/ptr/cstr/bool/void`
+and extern struct parameters/nested structs. Common aliases include
+`int`→`i32`, `uint`→`u32`, `double`→`f64`, `float`→`f32`, `char`→`i8`, etc.
 
-`ptr` 参数/extern struct 的 `ptr` 字段可以直接传入 `raw_ptr<T>` 或 `raw_slice<T>`
-（传内部 64-bit 地址，不复制内存）；也可以传 `u64`、typed-array 数据指针或 C struct
-载荷。C 函数返回的 `ptr` 以 `u64` 返回，可用
-`raw_ptr_from_address<T>(addr)` / `raw_slice_from_address<T>(addr, len)` 转成带类型
-raw 视图，再继续索引或传回 FFI。示例：
+`ptr` params / extern-struct `ptr` fields accept `raw_ptr<T>`/`raw_slice<T>`
+directly (pass internal 64-bit address, no copy); also accept `u64`, typed-array
+data pointer or C struct payload. C-returned `ptr` returns as `u64`; convert
+with `raw_ptr_from_address<T>(addr)` / `raw_slice_from_address<T>(addr, len)`
+into a typed raw view, which can then be indexed or passed back to FFI. Example:
 
 ```text
 extern fn malloc(n: u64): ptr from "c";
@@ -1255,55 +1267,60 @@ let mem = malloc(16u64);
 let bytes: raw_slice<u8> = raw_slice_from_address<u8>(mem, 16);
 bytes[0] = 65;
 memset(bytes, 0, 16u64);
-raw_free_memory(bytes);   // 等价于只释放一次 malloc 返回的地址
+raw_free_memory(bytes);   // equivalent to freeing the malloc-returned address once
 ```
 
-限制：
+Limitations:
 
-- 当前 ARM64 原生 ABI thunk；其他架构报错；
-- 最多 8 个参数；
-- struct 参数按指针传给 C；
-- C 函数不能直接按值返回 struct（编译期报错）；
-- 库名 `"c"`/`""`/`"m"` 及 `from "path"` 通过 `dlopen`/`dlsym` 懒加载。
+- currently ARM64 native ABI thunks only; other architectures error;
+- at most 8 parameters;
+- struct parameters are passed to C by pointer;
+- C functions cannot return structs by value (compile-time error);
+- library names `"c"`/`""`/`"m"` and `from "path"` are lazily loaded via
+  `dlopen`/`dlsym`.
 
-### 14.3 内嵌 asm
+### 14.3 Inline asm
 
-`asm("instructions", arg0, ...)` 是表达式，最多 4 个整数参数（按 `i64` 传入 `x0..x3`），执行后返回 `x0` 的 `i64` 值。
+`asm("instructions", arg0, ...)` is an expression taking up to 4 integer args
+(passed as `i64` in `x0..x3`), returning `x0` as `i64`.
 
 ```text
 let x = asm("mov x0, x0\nlsl x0, x0, #2\nadd x0, x0, x1", 10, 5);
 ```
 
-支持的直通式指令子集：
+Supported straight-line subset:
 
-- `mov xd, xm` / `mov xd, #imm`；
-- `add`、`sub`；
-- `mul`、`sdiv`、`udiv`；
-- `and`、`orr`、`eor`；
-- `lsl`、`lsr`、`asr`（立即数或寄存器）；
-- `cmp`、`csel`、`cset`、`neg`、`clz`、`rbit`、`nop`。
+- `mov xd, xm` / `mov xd, #imm`;
+- `add`, `sub`;
+- `mul`, `sdiv`, `udiv`;
+- `and`, `orr`, `eor`;
+- `lsl`, `lsr`, `asr` (immediate or register);
+- `cmp`, `csel`, `cset`, `neg`, `clz`, `rbit`, `nop`.
 
-寄存器只允许 `x0..x17`；禁止 `x18..x30`、`sp`、`xzr`。不支持内存访问、分支或任意 ARM64 指令。多行可用 `\n` 或 `;` 分隔，支持 `//` 注释。
+Registers only `x0..x17`; forbidden `x18..x30`, `sp`, `xzr`. No memory access,
+branches or arbitrary ARM64 instructions. Multi-line via `\n` or `;`, `//`
+comments supported.
 
-# 第二部分：完整语法规范
+# Part 2: Complete Syntax Specification
 
-## 15. 词法规范
+## 15. Lexical Rules
 
-### 15.1 空白与注释
+### 15.1 Whitespace and Comments
 
-- 空白：空格、制表符、回车、换行；
-- 行注释：`// ...` 直到行尾；
-- 块注释：`/* ... */`，不得嵌套。
+- Whitespace: space, tab, CR, LF;
+- Line comment `// ...` to end of line;
+- Block comment `/* ... */`, non-nested.
 
-### 15.2 标识符
+### 15.2 Identifiers
 
 ```text
 identifier = (letter | "_") { letter | digit | "_" }
 ```
 
-关键字不能作为变量名，但可以作为属性名（`obj.if`、`{class: 1}`）以及对象字面量键。
+Keywords cannot be variable names, but may be property names (`obj.if`,
+`{class: 1}`) and object-literal keys.
 
-### 15.3 关键字
+### 15.3 Keywords
 
 ```text
 fn let asm if else while return for foreach in break continue
@@ -1312,9 +1329,9 @@ class struct type new extern import module namespace as from export
 true false nil
 ```
 
-`print`、`sqrt`、`map` 等是内建函数而不是关键字。
+`print`, `sqrt`, `map`, etc. are builtins, not keywords.
 
-### 15.4 字面量
+### 15.4 Literals
 
 ```ebnf
 integer     = digits [ int_suffix ]
@@ -1333,64 +1350,57 @@ escape      = "\n" | "\r" | "\t" | "\\" | "\""
 regex       = "/" regex_body "/" { letter }
 ```
 
-说明：
+Notes:
 
-- 无后缀整数默认 `int`（29-bit）；浮点默认 `f64`；
-- 不支持十六进制/二进制/八进制整数和数字分隔符；
-- 字符串不能跨行，不支持单引号字符串、模板字符串或字符串插值；
-- 不支持 `<>` 等其他转义；`\xHH` 必须恰好两位十六进制；
-- 正则字面量只在表达式开始位置被识别；`/` 在表达式中间可能被识别为除法。
+- Unsuffixed integer defaults `int` (29-bit); float defaults `f64`;
+- No hex/binary/octal integers or digit separators;
+- Strings cannot span lines; no single-quoted/template/interpolated strings;
+- `\xHH` must be exactly two hex digits; no other escapes;
+- Regex literal recognized only at expression start; `/` inside expression is
+  division.
 
-### 15.5 标点与运算符
+### 15.5 Punctuation and Operators
 
 ```text
-( ) { } [ ] , ; : . ? ... -> 
+( ) { } [ ] , ; : . ? ... ->
 + - * / % ! = == != < <= > >= && ||
 ```
 
-## 16. EBNF 语法
+## 16. EBNF Grammar
 
-以下 EBNF 中 `[x]` 表示可选，`{x}` 表示重复，`'x'` 是字面 token，`IDENT` / `INT` / `FLOAT` / `STRING` / `REGEX` 是词法 token。列表允许可选的尾逗号（数组、对象、调用、参数处）。
+`[x]` optional, `{x}` repetition, `'x'` literal token, `IDENT`/`INT`/`FLOAT`/
+`STRING`/`REGEX` lexical tokens. Trailing commas allowed in lists (arrays,
+objects, calls, params).
 
-### 16.1 程序与声明
+### 16.1 Program and Declarations
 
 ```ebnf
 program        = { top_item } ;
-
 top_item       = [ "export" ] (
-                     fn_decl
-                   | type_decl
-                   | class_decl
-                   | module_decl
-                   | extern_decl
-                   | import_decl
-                   | stmt
+                     fn_decl | type_decl | class_decl | module_decl
+                   | extern_decl | import_decl | stmt
                  ) ;
 
 fn_decl        = [ fn_modifiers ] "fn" IDENT fn_tail
-               | fn_modifiers IDENT fn_tail ;      (* 此分支修饰符非空 *)
+               | fn_modifiers IDENT fn_tail ;      (* non-empty modifiers *)
 fn_modifiers   = fn_modifier { fn_modifier } ;
 fn_modifier    = "async" | "coroutine" | "thread" | "pthread" ;
 fn_tail        = "(" [ param_list ] ")" [ ( ":" | "->" ) type ] block ;
-
 param_list     = param { "," param } [ "," ] ;
 param          = "..." IDENT [ ":" type ]
                | ( IDENT | pattern ) [ ":" type ] [ "=" expr ] ;
 
 type_decl      = "type" IDENT "=" type ";" ;
-
 class_decl     = ( "class" | "struct" ) IDENT "{"
                    { [ "export" ] class_member }
                  "}" [ ";" ] ;
 class_member   = fn_decl
                | IDENT "(" [ param_list ] ")" [ ( ":" | "->" ) type ] block
                | IDENT [ ":" type ] [ "=" expr ] [ ";" | "," ] ;
-
 module_decl    = ( "module" | "namespace" ) IDENT { "." IDENT } "{"
                    { [ "export" ] module_item }
                  "}" [ ";" ] ;
 module_item    = fn_decl | type_decl | class_decl | module_decl | stmt ;
-
 extern_decl    = "extern" [ STRING ] (
                      "struct" IDENT "{" { field_decl } "}" [ ";" ]
                    | "fn" IDENT "(" [ extern_params ] ")"
@@ -1401,14 +1411,16 @@ extern_params  = extern_param { "," extern_param } [ "," ] ;
 extern_param   = IDENT ":" type ;
 ```
 
-补充：
+Notes:
 
-- `extern "lib" struct` 非法；库前缀只能用于 `extern fn`；
-- `extern fn` 同时使用前缀库和 `from` 后缀会报错；
-- `pthread` 不能与 `async`/`coroutine`/`thread` 组合，且 pthread 函数内不能有 `yield`；
-- 没有 `fn` 时，只有已经出现修饰符（`async`/`coroutine`/`thread`/`pthread`）才允许直接跟函数名，例如 `coroutine gen(n) { ... }`。
+- `extern "lib" struct` invalid; library prefix only for `extern fn`;
+- Both prefix library and `from` suffix on one `extern fn` errors;
+- `pthread` cannot combine with `async`/`coroutine`/`thread`; pthread functions
+  cannot contain `yield`;
+- Without `fn`, a declaration may directly name a function only when at least one
+  modifier precedes it (e.g. `coroutine gen(n) { ... }`).
 
-### 16.2 import 语法
+### 16.2 Import Grammar
 
 ```ebnf
 import_decl    = "import" STRING [ "as" IDENT ] ";"
@@ -1419,55 +1431,32 @@ import_decl    = "import" STRING [ "as" IDENT ] ";"
 import_name    = IDENT [ "as" IDENT ] ;
 ```
 
-动态形式在表达式位置作为普通调用解析：
+The dynamic form is parsed as an ordinary call in expression position:
 
 ```ebnf
 dynamic_import = "import" "(" STRING ")" ;
 ```
 
-它们是编译期展开的特殊形式；路径必须是字符串字面量。
+Both are compile-time-expanded special forms; the path must be a string literal.
 
-### 16.3 语句
+### 16.3 Statements
 
 ```ebnf
-stmt           = let_stmt
-               | if_stmt
-               | while_stmt
-               | for_stmt
-               | foreach_stmt
-               | break_stmt
-               | continue_stmt
-               | try_stmt
-               | throw_stmt
-               | return_stmt
-               | yield_stmt
-               | module_decl
-               | block
-               | expr_stmt ;
-
+stmt           = let_stmt | if_stmt | while_stmt | for_stmt | foreach_stmt
+               | break_stmt | continue_stmt | try_stmt | throw_stmt
+               | return_stmt | yield_stmt | module_decl | block | expr_stmt ;
 let_stmt       = "let" IDENT [ ":" type ] [ "=" expr ] ";"
                | "let" pattern [ ":" type ] "=" expr ";" ;
-
 if_stmt        = "if" "(" expr ")" stmt [ "else" stmt ] ;
 while_stmt     = "while" "(" expr ")" stmt ;
-
 for_stmt       = [ "parallel" ] "for" "("
                      [ for_init ] ";" [ expr ] ";" [ expr ]
                  ")" stmt
-               | [ "parallel" ] "for" "("
-                     IDENT "in" expr
-                 ")" stmt
-               | [ "parallel" ] "for" "("
-                     "let" IDENT [ ":" type ] "in" expr
-                 ")" stmt
+               | [ "parallel" ] "for" "(" IDENT "in" expr ")" stmt
+               | [ "parallel" ] "for" "(" "let" IDENT [ ":" type ] "in" expr ")" stmt
                | [ "parallel" ] "for" [ "let" ] IDENT "in" expr stmt ;
-for_init       = "let" IDENT [ ":" type ] [ "=" expr ]
-               | expr ;
-
-foreach_stmt   = [ "parallel" ] "foreach" [ "(" ]
-                     [ "let" ] IDENT "in" expr
-                 [ ")" ] stmt ;
-
+for_init       = "let" IDENT [ ":" type ] [ "=" expr ] | expr ;
+foreach_stmt   = [ "parallel" ] "foreach" [ "(" ] [ "let" ] IDENT "in" expr [ ")" ] stmt ;
 break_stmt     = "break" ";" ;
 continue_stmt  = "continue" ";" ;
 try_stmt       = "try" block "catch" [ "(" IDENT ")" ] block ;
@@ -1478,13 +1467,14 @@ expr_stmt      = expr ";" ;
 block          = "{" { stmt } "}" ;
 ```
 
-`for`/`foreach` 的 scope 和 `break`/`continue` 与普通循环一致；`parallel` 只能修饰循环。
+`parallel` only modifies loops. Loop variable/body scope and `break`/`continue`
+follow ordinary loops.
 
-### 16.4 表达式
+### 16.4 Expressions
 
 ```ebnf
 expr           = assign ;
-assign         = or_expr [ "=" assign ] ;       (* 左值仅限 ident/index/prop *)
+assign         = or_expr [ "=" assign ] ;       (* lvalue ident/index/prop only *)
 or_expr        = and_expr { "||" and_expr } ;
 and_expr       = eq_expr { "&&" eq_expr } ;
 eq_expr        = rel_expr { ( "==" | "!=" ) rel_expr } ;
@@ -1501,7 +1491,6 @@ unary          = ( "-" | "!" ) unary
                | "async" lambda
                | "coroutine" lambda
                | postfix ;
-
 postfix        = primary { call_suffix | index_suffix | prop_suffix } ;
 call_suffix    = "(" [ arg_list ] ")" ;
 arg_list       = arg { "," arg } [ "," ] ;
@@ -1518,44 +1507,39 @@ primary        = INT | FLOAT | STRING | REGEX
                | "asm" "(" STRING { "," expr } ")"
                | "new" IDENT { "." IDENT } [ "(" [ arg_list ] ")" ]
                | lambda ;
-
 lambda         = "fn" fn_tail
-               | ( "async" | "coroutine" | "thread" | "pthread" )
-                 "fn" fn_tail ;
-
+               | ( "async" | "coroutine" | "thread" | "pthread" ) "fn" fn_tail ;
 array_literal  = "[" [ array_item { "," array_item } [ "," ] ] "]" ;
 array_item     = "..." expr | expr ;
-
 object_literal = "{" [ object_item { "," object_item } [ "," ] ] "}" ;
 object_item    = "..." expr
                | "[" expr "]" ":" expr
                | property_name ":" expr
                | IDENT ;
-
 property_name  = IDENT | STRING | keyword ;
 ```
 
-说明：
+Notes:
 
-- `IDENT` 在函数调用位置会被优化为命名调用，其他表达式被优化为函数值调用；
-- `yield` 后的表达式消耗整个 `expr`，例如 `yield i * 10` 表示 yield `(i * 10)`；
-- `await` 和 `spawn` 是右结合的 unary 运算符；
-- `pthread` / `thread` 后面可以跟 lambda，也可以跟调用表达式（例如 `pthread worker(10)`）；
-- 没有三元 `?:`、`new` 之外的 `new` 语法、位运算符、复合赋值、`++/--`。
+- `IDENT` in call position optimizes to named call; other expressions to
+  function-value call;
+- `yield` consumes full `expr` to its right (`yield i * 10` yields `i * 10`);
+- `await`/`spawn` right-associative unary;
+- `pthread`/`thread` may precede lambda or call expression (`pthread worker(10)`);
+- No ternary `?:`, no `new` beyond constructor calls, no bitwise, compound
+  assignment, `++/--`.
 
-### 16.5 模式与类型
+### 16.5 Patterns and Types
 
 ```ebnf
 pattern        = IDENT [ "=" expr ]
                | "[" [ pattern_item { "," pattern_item } [ "," ] ] "]"
                | "{" [ obj_pattern_item { "," obj_pattern_item } [ "," ] ]
                    [ "..." IDENT ] "}" ;
-pattern_item   = "..." IDENT
-               | pattern [ "=" expr ] ;
+pattern_item   = "..." IDENT | pattern [ "=" expr ] ;
 obj_pattern_item = ( IDENT | STRING )
                    [ ":" pattern [ "=" expr ] ]
                    [ "=" expr ] ;
-
 type           = [ "?" ] type_atom { "[" "]" } ;
 type_atom      = "[" type "]"
                | [ "struct" | "class" ] qualified_name
@@ -1563,56 +1547,63 @@ type_atom      = "[" type "]"
 qualified_name = IDENT { "." IDENT } ;
 ```
 
-说明：
+Notes:
 
-- array pattern 的 `...rest` 必须最后；object pattern 的 `...rest` 也必须最后；
-- `[T]` 与 `T[]` 等价；`?T` 表示可空；
-- `array<T>`、`optional<T>`、`task<T>`、`coroutine<T>` 是内建泛型风格类型写法
-  （`coroutine` 作为类型关键字也可直接跟 `<T>`）；其他名字按类型名/类名解析；
-- `raw_ptr<T>` / `raw_slice<T>`（及 `raw_memory_ptr<T>` / `raw_memory_slice<T>`）
-  同样使用 `<T>` 泛型写法，且 `T` 限制为具体数值类型；
-- 类型标注写成 `let x: T`、`fn f(x: T): R` 或 `fn f(x: T) -> R`，以及 class/struct 字段。
+- `...rest` in array patterns must be last; `...rest` in object patterns must also
+  be last;
+- `[T]` and `T[]` are equivalent; `?T` allows `nil`;
+- `array<T>`, `optional<T>`, `task<T>`, and `coroutine<T>` are built-in
+  generic-style type spellings (the `coroutine` type keyword may also be followed
+  directly by `<T>`); other names resolve as type/class names;
+- `raw_ptr<T>` / `raw_slice<T>` (and `raw_memory_ptr<T>` / `raw_memory_slice<T>`)
+  use the same `<T>` generic syntax, and `T` is restricted to concrete numeric
+  types;
+- type annotations are written as `let x: T`, `fn f(x: T): R` or
+  `fn f(x: T) -> R`, and class/struct fields.
 
-## 17. 值与类型语义
+## 17. Value and Type Semantics
 
-### 17.1 运行时值布局
+### 17.1 Runtime Value Layout
 
-所有语言值是 32-bit `TjValue`：
+Every language value is 32-bit `TjValue`:
 
-- tag 0：内联 29-bit 有符号 `int`；
-- tag 1：`nil`、`false`、`true`（内部还有 `missing` 哨兵）；
-- tag 2：指向紧凑堆对象的 cell 偏移（字符串、数组、对象、Map、闭包、wide number、typed array、regex、fiber、C struct）；
-- tag 3：内联 4-bit 子类型 + 8/16-bit 小整数（`i8/i16/u8/u16`）。
+- tag 0: inline 29-bit signed `int`;
+- tag 1: `nil`, `false`, `true` (internal `missing` sentinel too);
+- tag 2: compact heap cell offset (string, array, object, Map, closure, wide
+  number, typed array, raw wrapper, regex, fiber, C struct);
+- tag 3: inline 4-bit subtype + 8/16-bit small integer (`i8/i16/u8/u16`).
 
-数值类型：
+Numeric types:
 
-| 类型 | 范围/精度 | 存储 |
+| Type | Range/precision | Storage |
 | --- | --- | --- |
-| `int` | `-268435456 .. 268435455` | tag 0 内联 |
-| `i8` / `i16` | 8/16-bit 有符号 | tag 3 内联 |
-| `u8` / `u16` | 8/16-bit 无符号 | tag 3 内联 |
-| `i32` / `u32` | 32-bit | 堆 2 cell（8 B） |
-| `i64` / `u64` | 64-bit | 堆 3 cell（12 B） |
-| `f32` / `f64` | IEEE-754 单/双精度 | 堆 2/3 cell（8/12 B） |
+| `int` | `-268435456 .. 268435455` | tag 0 inline |
+| `i8`/`i16` | signed 8/16-bit | tag 3 inline |
+| `u8`/`u16` | unsigned 8/16-bit | tag 3 inline |
+| `i32`/`u32` | 32-bit | heap 2 cells (8 B) |
+| `i64`/`u64` | 64-bit | heap 3 cells (12 B) |
+| `f32`/`f64` | IEEE-754 single/double | heap 2/3 cells (8/12 B) |
 
-### 17.2 数值运算
+### 17.2 Numeric Operations
 
-- 整数加、减、乘、除、模按宽度提升后计算；结果超出目标类型范围报运行时错误；
-- 无符号整数下溢报错；整数除零/模零报错；
-- 整数 `/` 向零截断，`%` 符号跟随被除数；
-- 浮点运算遵循 IEEE-754；`f32` 与 `f32` 运算保持 `f32`，只要有一个操作数是 `f64` 就提升为 `f64`；
-- 浮点除零产生 `inf`/`nan`；浮点 `%` 使用 `fmod`；
-- 一元 `-` 对整数检查范围；对浮点保留 IEEE 符号规则。
+- Integer add/sub/mul/div/mod compute after width promotion; result out of target
+  range is runtime error;
+- Unsigned underflow errors; integer divide/modulo by zero errors;
+- Integer `/` truncates toward zero; `%` sign follows dividend;
+- Floats follow IEEE-754; `f32` with `f32` stays `f32`, any `f64` promotes to
+  `f64`;
+- Float divide by zero yields `inf`/`nan`; float `%` uses `fmod`;
+- Unary `-` checks integer range; preserves IEEE sign rules for floats.
 
-### 17.3 真值
+### 17.3 Truthiness
 
-`tj_is_falsey(v)` 仅当 `v == nil || v == false`。其余值都为真，包括数值 0、空字符串、空数组、空对象。
-
-`!x` 返回 `bool`。`&&` / `||` 短路求值，最终结果规范化为 `bool`（不是 JS 的原始值透传）。
+`tj_is_falsey(v)` only when `v == nil || v == false`. All other values truthy,
+including numeric 0, empty string/array/object. `!x` returns `bool`. `&&`/`||`
+short-circuit and normalize result to `bool` (not JS original operand).
 
 ### 17.4 `typeof`
 
-主要返回值：
+Return values:
 
 ```text
 "nil" "bool" "int" "i8" "i16" "i32" "i64"
@@ -1621,222 +1612,260 @@ qualified_name = IDENT { "." IDENT } ;
 "int_array"
 "u8_array" "i8_array" "i16_array" "i32_array" "i64_array"
 "u16_array" "u32_array" "u64_array" "f32_array" "f64_array"
-"struct"（extern C struct）
+"struct" (extern C struct)
 ```
 
-`map` 值的 `typeof` 为 `"object"`；类型标注中可以用 `map` 明确要求动态 Map。
+`map` values report `"object"`; annotations can require `map`.
 
-## 18. 表达式与语句语义
+## 18. Expression and Statement Semantics
 
-### 18.1 变量与作用域
+### 18.1 Variables and Scope
 
-- 块 `{ ... }` 创建词法作用域，允许遮蔽外层变量；
-- 同一作用域重复声明报编译错误；
-- `let x;` 初始化为 `nil`；
-- 顶层语句自动组成入口函数，顶层 `fn` 前向可见并支持递归；
-- 函数/类型/class 声明位于顶层或 `module`/`namespace` 内部；普通函数体内部用 lambda 创建函数值。
+- Block `{ ... }` creates lexical scope, shadowing allowed;
+- Duplicate declarations in same scope compile error;
+- `let x;` initializes to `nil`;
+- Top-level statements form entry function; top-level `fn` visible forward and
+  supports recursion/mutual recursion;
+- Function/type/class declarations live at top level or inside `module`/`namespace`;
+  inside ordinary function bodies use lambdas for function values.
 
-### 18.2 闭包捕获
+### 18.2 Closure Capture
 
-闭包对象保存捕获变量的槽位。当前实现采用快照式捕获：创建闭包时复制捕获值；闭包内写回只修改该闭包自己的捕获槽，多个闭包之间不共享可变 upvalue。需要跨调用共享可变状态时，使用数组、对象、Map 或模块对象字段。
+Closure object stores capture slots. Current implementation uses snapshot
+capture: creation copies captured values; writes inside a closure update only that
+closure's own capture slot; multiple closures do not share mutable upvalues. Use
+array, object, Map or module field for shared mutable state across calls.
 
-### 18.3 函数调用
+### 18.3 Function Calls
 
-- 用户函数声明固定参数个数、最小参数个数和 `variadic` 标记；
-- 省略参数在函数入口用内部 `TJ_MISSING` 标记，默认值只在缺失时求值；
-- 显式传 `nil` 不触发默认值；
-- 参数不足/过多报错，错误消息区分固定参数和默认参数区间；
-- `...rest` 收集额外实参为数组；
-- 实参带 spread 或函数值是动态值时走动态调用路径；
-- 函数可递归调用，返回未指定值时返回 `nil`。
+- User functions record fixed param count, min param count and `variadic` flag;
+- Omitted params use internal `TJ_MISSING` at entry; defaults evaluate only when
+  missing;
+- Explicit `nil` does not trigger default;
+- Too few/many args error, messages distinguish fixed and default ranges;
+- `...rest` collects extras into array;
+- Spread arguments or dynamic function values use dynamic call path;
+- Functions may recurse; falling off end returns `nil`.
 
-### 18.4 数组、字符串与索引
+### 18.4 Arrays, Strings, Indexing
 
-- 普通 `array` 定长，元素是 4 B `TjValue`；`append` 返回新数组；
-- 索引必须是整数类型，负数/越界报运行时错误；
-- 字符串不可变，按字节索引；`seq_get`/`foreach` 返回单字节字符串；
-- `seq_get_opt` 越界返回内部 `missing` 哨兵（可用于解构默认值分支）；
-- typed array 读写做元素范围检查和数值转换。
+- Ordinary array fixed-length, elements 4 B `TjValue`; `append` returns new array;
+- Index must be integer; negative/out-of-range runtime error;
+- Strings immutable, byte-indexed; `seq_get`/`foreach` return one-byte strings;
+- `seq_get_opt` out-of-bounds returns internal `missing` sentinel (usable in
+  destructuring default branch);
+- Typed arrays range-check/convert on read/write.
 
-### 18.5 对象与 Map
+### 18.5 Objects and Maps
 
-- 纯静态对象使用定长 `HJ_OBJECT`，字段键是编译期 key id；
-- 包含计算属性或使用动态字符串键访问/新增时，对象降级为 `HJ_MAP`；
-- `map(...)` 始终是动态键值 Map；
-- Map 的字符串 key 按内容比较，数值 key 按数值比较；
-- 对象/Map 展开混合时自动构造 Map；
-- `len(array/string/typed array/object/map)` 分别返回长度/元素数/字段数/键值对数。
+- Pure static objects use fixed `HJ_OBJECT`, keys compile-time key ids;
+- Computed properties or dynamic string-key access/add degrade object to
+  `HJ_MAP`;
+- `map(...)` always dynamic key-value Map;
+- Map string keys compare by content, numeric keys by value;
+- Object/Map spread mixing automatically creates Map;
+- `len(array/string/typed array/object/map)` returns length/elements/fields/
+  key-value pairs.
 
-### 18.6 循环
+### 18.6 Loops
 
-- `while (cond)` 在条件为真时重复执行；
-- `for (init; cond; update)` 依次执行 init、每轮 cond/update/body；
-- `for`/`foreach x in iterable` 按 `len` + `seq_get` 顺序遍历；
-- `break` 跳出最近循环，`continue` 进入最近循环的下一轮（`for` 会执行 update）；
-- 循环变量与循环体拥有块作用域；
-- `parallel` 循环当前按确定性顺序执行，并写入 parallel 标记。
+- `while (cond)` repeats while truthy;
+- `for (init; cond; update)` runs init once then cond/update/body per iteration;
+- `for`/`foreach x in iterable` traverses by `len` + `seq_get` in order;
+- `break` exits nearest loop, `continue` goes to next iteration (`for` runs
+  update);
+- Loop variable/body have block scope;
+- `parallel` loops currently execute deterministically in order with parallel
+  marker.
 
-### 18.7 赋值
+### 18.7 Assignment
 
-只有 `=`，且左值只能是标识符、索引表达式或属性表达式。数组索引赋值修改元素，对象属性赋值要求字段存在；动态对象/Map 可新增键。`let` 绑定不可被同名再声明覆盖，但变量值可以通过 `=` 重新赋值。
+Only `=`; lvalue must be identifier, index expression or property expression.
+Index assignment modifies element; property assignment requires field exists;
+dynamic object/Map may add key. `let` binding cannot be redeclared same scope, but
+variable value can be reassigned with `=`.
 
-## 19. 模块、类型、异常与运行时语义
+## 19. Module, Type, Exception and Runtime Semantics
 
-### 19.1 类型声明与检查
+### 19.1 Type Declarations and Checking
 
-- `type Name = Type;` 是编译期别名，运行时无独立堆对象；
-- 每个程序在编译期先通过始终开启的强制静态类型检查/推导 pass（见 9.1.1）：
-  `let`、函数参数、返回值、class/struct 字段、数组元素、对象字段、函数调用和
-  常见 builtin 都会被静态验证；`--check` 同样执行该检查；
-- 动态边界（`any`、未知动态类型、动态对象/Map、动态 FFI/OS 返回值等）在运行时
-  继续由类型标注检查和函数入口/返回检查兜底；
-- `let`、函数参数、返回值、class/struct 字段的显式类型标注在运行时仍做精确检查；
-- `T[]`/`[T]` 对数组元素递归检查；
-- `?T` 允许 `nil`，其他值按 `T` 检查；
-- 用户 class/struct 实例带隐藏 `__class` 字段，用类名匹配；
-- 检查失败报 `type error: value does not match type ...`。
+- `type Name = Type;` compile-time alias, no runtime heap object;
+- Every program passes always-on mandatory static type checking/inference (see
+  9.1.1): `let`, function params, returns, class/struct fields, array elements,
+  object fields, function calls and common builtins statically verified `--check`
+  same;
+- Dynamic boundaries (`any`, unknown dynamic types, dynamic objects/Maps, dynamic
+  FFI/OS returns) keep runtime checks at annotations/function entry/return;
+- Explicit annotations on `let`, params, returns, class/struct fields remain
+  exact runtime checks;
+- `T[]`/`[T]` recursively check array elements;
+- `?T` allows `nil`, otherwise checks `T`;
+- User class/struct instances carry hidden `__class` field matched by class name;
+- Failure reports `type error: value does not match type ...`.
 
-### 19.2 struct 与 class
+### 19.2 struct and class
 
-- `struct` 默认构造器按字段顺序接收位置参数；字段默认值在参数缺失时使用；
-- `class` 构造器由 `init`、`constructor` 或同名方法定义；无构造器时零参数；
-- `new Name(...)` 与 `Name(...)` 等价；
-- 方法名和字段名一起存入实例形状；
-- 没有继承、静态成员、可见性修饰符、析构器或多重继承语法；
-- `this` 在构造器/方法内部可用。
+- `struct` default constructor accepts positional args in field order; defaults
+  apply when missing;
+- `class` constructor defined by `init`, `constructor` or same-name method; no
+  constructor means zero args;
+- `new Name(...)` equivalent to `Name(...)`;
+- Method names and field names stored in instance shape;
+- No inheritance, static members, visibility modifiers, destructor or multiple
+  inheritance syntax;
+- `this` available inside constructors/methods.
 
-### 19.3 异常
+### 19.3 Exceptions
 
-- `try block catch [(e)] block`，catch 必须存在；
-- 捕获变量可省略：`catch { ... }`；
-- `throw expr;` 抛出任意值；
-- `return`/`break`/`continue` 离开 `try` 时自动关闭 handler；
-- 普通运行时错误通过 VM `vm_fail` 报错并终止程序，不进入 `catch`；
-- 未捕获显式 throw 报 `uncaught throw`。
+- `try block catch [(e)] block`; catch required;
+- Catch variable optional `catch { ... }`;
+- `throw expr;` throws any value;
+- `return`/`break`/`continue` leaving `try` auto-close handler;
+- Ordinary runtime errors use VM `vm_fail` and terminate program, not entering
+  `catch`;
+- Uncaught explicit throw reports `uncaught throw`.
 
-### 19.4 模块与导入
+### 19.4 Modules and Imports
 
-- `module Name { ... }` / `namespace Name { ... }` 构造运行时模块对象；
-- 模块内 `let` 是可变对象字段，模块内函数捕获该模块对象；
-- `module A.B { ... }` 等价嵌套模块 `A.B`；
-- `import` 是编译器预处理阶段展开，导入文件形成模块对象；
-- `import "x" as M`、`import M from "x"`、`import * as M from "x"`、`import {a as b} from "x"` 都绑定模块/命名成员；
-- 字面量 `import("x")` 返回模块值；非字面量动态导入在编译期报错。
+- `module Name { ... }` / `namespace Name { ... }` construct runtime module
+  object;
+- Module `let`s are mutable object fields; module functions capture module object;
+- `module A.B { ... }` nests `A.B`;
+- `import` expanded at compiler preprocessing; imported file becomes module
+  object;
+- `import "x" as M`, `import M from "x"`, `import * as M from "x"`,
+  `import {a as b} from "x"` bind module/member;
+- Literal `import("x")` returns module value; non-literal dynamic import compile
+  error.
 
-### 19.5 JIT、内存与 GC 语义
+### 19.5 JIT, Memory and GC Semantics
 
-- 解释器覆盖全部语法；ARM64 JIT 对热点函数/循环编译，支持 OSR 和类型反馈；
-- JIT 在语义上必须与解释器一致：失败 guard 会 deopt 到解释器继续执行；
-- 省略编译/解释器细节时，语言可见的对象身份、闭包快照、数值溢出、边界检查、异常处理语义保持一致；
-- 所有值仍是 4 B 槽；普通数组/对象/字符串/Map/闭包使用紧凑 packed heap；
-- GC 是非移动 mark-sweep + 碎片整理/年轻代策略；闭包捕获、fiber 栈、模块对象、根栈均作为 GC 根；
-- `raw_ptr<T>` / `raw_slice<T>` 的 wrapper 在 GC 堆中占 4 cells（16 B），地址字段按
-  普通整数存储、不参与 GC 扫描；底层 `raw_alloc` 内存来自宿主 `calloc`，GC 不移动、
-  不扫描、不自动回收；`raw_free_memory` 必须由调用者手动调用且不能重复释放；
-- 含 `yield`/`try` 等动态特性导致 JIT 翻译失败时自动回退解释器，不改变语言结果；
-- `parallel for/foreach` 不保证并行调度；只有 `pthread` 线程模型使用独立 VM 真正并行。
+- Interpreter covers all syntax; ARM64 JIT compiles hot functions/loops, supports
+  OSR and type feedback;
+- JIT must match interpreter semantics: failed guard deopts to interpreter and
+  continues;
+- Object identity, closure snapshots, numeric overflow, bounds checks, exception
+  semantics consistent between interpreter/JIT;
+- All values remain 4 B slots; ordinary array/object/string/Map/closure use packed
+  heap;
+- GC is non-moving mark-sweep + defrag/young-gen; closure captures, fiber stacks,
+  module objects, root stack are roots;
+- `raw_ptr`/`raw_slice` wrapper 4 cells (16 B) on GC heap; address fields stored
+  as ordinary integers not scanned; `raw_alloc` memory from host `calloc`, GC
+  never moves/scans/auto-frees; caller must `raw_free_memory` once, no double
+  free;
+- Yield/try etc. translation failure falls back interpreter, language result
+  unchanged;
+- `parallel for/foreach` no parallel scheduling guarantee; only `pthread` model
+  truly runs in parallel with isolated VMs.
 
-## 20. 并发与 FFI 语义
+## 20. Concurrency and FFI Semantics
 
-### 20.1 协程/async/线程语义
+### 20.1 Coroutine / Async / Thread Semantics
 
-| 构造 | 执行模型 | 驱动方式 |
+| Construct | Execution model | Driven by |
 | --- | --- | --- |
-| `coroutine fn` / `coroutine name` | 单线程协作 fiber | `resume`/`send`/`await` |
-| `async fn` | 单线程事件循环 task | 自动调度；`await`/组合器等待 |
-| 含 `yield` 的 `thread fn` | 单线程协作 fiber | `resume`/`join`/`await` |
-| 无 `yield` 的 `thread fn` | 真正的 POSIX pthread | `join`/`pthread_join` |
-| `spawn f(args)` | 单线程事件循环 fiber | 自动调度；`await`/`join` |
-| `pthread fn` / `pthread` 调用 / `pthread_spawn` | 真正的 POSIX pthread | `join`/`pthread_join` |
+| `coroutine fn` / `coroutine name` | single-thread cooperative fiber | `resume`/`send`/`await` |
+| `async fn` | single-thread event-loop task | automatic scheduler; `await`/combinators |
+| `thread fn` with `yield` | single-thread cooperative fiber | `resume`/`join`/`await` |
+| `thread fn` without `yield` | real POSIX pthread | `join`/`pthread_join` |
+| `spawn f(args)` | single-thread event-loop fiber | automatic scheduler; `await`/`join` |
+| `pthread fn` / `pthread` call / `pthread_spawn` | real POSIX pthread | `join`/`pthread_join` |
 
-协作式 fiber：
+Cooperative fibers:
 
-- 每个 fiber 有独立值栈、异常 handler 栈和 64 KiB 原生 C 栈；
-- 只有显式 `yield`/`await`/timer/fd wait/`resume` 等挂起点才会让出 CPU；
-- async 任务由 kqueue/epoll 事件循环自动驱动，支持 task/timer/fd 等待和取消/超时；
-  任务错误在 `await` 处重抛，未观察错误在 drain 结束时报告；
-- 不可到达的 fiber 可由 GC 回收其资源；完成后的句柄保留结果元数据，其 64 KiB C 栈和
-  值栈在完成返回时立即释放。
+- Each fiber independent value stack, exception handler stack, 64 KiB native C
+  stack;
+- Yields CPU only at explicit `yield`/`await`/timer/fd wait/`resume`;
+- Async tasks auto-driven by kqueue/epoll event loop, supporting task/timer/fd
+  waits, cancel/timeout; errors rethrown at `await`, unobserved errors reported at
+  drain end;
+- Unreachable fibers reclaimed by GC; finished handles keep result metadata,
+  64 KiB C stack and value stack freed immediately at completion return.
 
-真实 pthread：
+Real pthreads:
 
-- 每个 worker 独立 VM、堆、GC、值栈和函数元数据；
-- 参数和返回值深拷贝，普通堆对象不共享；
-- 通过 `atomic`/`mutex`/`cond` 句柄跨线程通信；
-- worker 内的未捕获错误在父线程 join 时抛出；
-- async task 中等待 pthread 用 per-VM 懒创建 self-pipe 通知完成，不用定时轮询；
-  async task 中 `mutex_lock`/`cond_wait` 也自动进入协作式等待队列，由 unlock/signal
-  唤醒，不阻塞主 VM 事件循环；取消等待中的 pthread 只解除等待，不杀死 OS 线程。
+- Each worker independent VM, heap, GC, value stack, function metadata;
+- Params/results deep-copied; ordinary heap objects not shared;
+- Cross-thread communication via `atomic`/`mutex`/`cond` handles;
+- Uncaught worker errors rethrown at parent `join`;
+- Async waiting on pthread uses per-VM lazily created self-pipe (no polling);
+  `mutex_lock`/`cond_wait` inside async also enter cooperative wait queues woken
+  by unlock/signal without blocking main event loop; cancelling pthread wait only
+  cancels waiting, does not kill OS thread.
 
-### 20.2 FFI 与 asm 语义
+### 20.2 FFI and asm Semantics
 
-- `extern struct` 的布局按 C ABI 自然对齐；嵌套 extern struct 按内联字段布局；
-- `extern fn` 按 C ABI 调用；`cstr` 返回值自动转字符串；`ptr` 可与 `u64`、typed-array 数据指针、C struct 载荷、`raw_ptr<T>`/`raw_slice<T>` 互传；
-- 库加载是懒加载并缓存符号；`"c"`/`""` 查当前进程，`"m"` 查 libm；
-- `extern fn` 参数/返回值不支持 C struct by-value 返回，限制最多 8 个参数；
-- `asm` 片段在 JIT 中直接内联发出，在解释器中使用同一子集模拟执行；只能使用 `x0..x17` 和列出的直通 ALU 指令，不能访问内存/分支/调用。
+- `extern struct` layout follows C ABI natural alignment; nested extern structs
+  inline field layout;
+- `extern fn` calls C ABI; `cstr` return auto-converts string; `ptr` interops
+  with `u64`, typed-array data pointer, C struct payload, `raw_ptr`/`raw_slice`;
+- Library loading lazy and caches symbols; `"c"`/`""` current process, `"m"` libm;
+- `extern fn` does not support C struct by-value return; max 8 params;
+- `asm` emitted inline in JIT, same subset simulated in interpreter; only
+  `x0..x17` and listed straight-line ALU instructions, no memory/branch/call.
 
-# 第三部分：参考手册
+# Part 3: Reference Manual
 
-## 21. 内建函数参考
+## 21. Builtin Function Reference
 
-### 21.1 核心与 I/O
+### 21.1 Core and I/O
 
-| 函数 | 说明 |
+| Function | Description |
 | --- | --- |
-| `print(...)` | 空格分隔打印任意数量值，递归打印容器 |
-| `len(x)` | 字符串字节数、数组/typed array/`raw_slice` 长度、对象字段数、Map 键值数 |
-| `append(arr, v)` | 返回追加元素的新数组/typed array，不修改原值 |
-| `typeof(x)` | 返回类型名字符串 |
-| `str(x)` | 标量转字符串；容器返回占位描述 |
-| `assert(cond)` | 条件不满足时触发运行时错误 |
-| `array(n, fill)` | 创建长度 n、全部填充 fill 的普通数组 |
-| `arg([i])` | 读取 `--arg` 传入的第 i 个整数；不存在为 `nil` |
-| `str_arg([i])` | 读取 `--str-arg` 传入的第 i 个字符串；不存在为 `nil` |
-| `random([n])` | 无参数返回 `[0,1)` f64；传 n 返回 `[0,n)` int |
+| `print(...)` | print any number of values space-separated; containers recursively |
+| `len(x)` | string bytes, array/typed-array/`raw_slice` length, object field count, Map key count |
+| `append(arr, v)` | returns new array/typed array with element appended, original unchanged |
+| `typeof(x)` | type name string |
+| `str(x)` | scalar to string; containers return placeholder description |
+| `assert(cond)` | runtime error when condition false |
+| `array(n, fill)` | ordinary array length n filled with fill |
+| `arg([i])` | i-th integer `--arg`, absent `nil` |
+| `str_arg([i])` | i-th string `--str-arg`, absent `nil` |
+| `random([n])` | no arg `[0,1)` f64; with n `[0,n)` int |
 
-### 21.2 字符串与序列
+### 21.2 Strings and Sequences
 
-| 函数 | 说明 |
+| Function | Description |
 | --- | --- |
-| `char_code(s, i)` | 返回第 i 字节 0..255，越界返回 -1 |
-| `str_slice(s, start, count)` | 字节切片返回新字符串 |
-| `str_find(s, needle, start)` | 查找子串返回字节下标或 -1 |
-| `str_count(s, needle)` | 统计重叠出现次数（空 needle 返回 0） |
-| `str_replace(s, from, to)` | 非重叠全局替换 |
-| `seq_get(seq, i)` | 数组/typed array/`raw_slice`/`raw_ptr`/字符串/Map 按索引取元素 |
-| `seq_get_opt(seq, i)` | 越界返回内部 missing 哨兵 |
-| `seq_slice(seq, start)` | 序列切片 |
-| `array_concat(a, b)` | 连接数组/typed array |
-| `seq_get` 等 | 也支持 typed array 与 Map（Map 取 key） |
+| `char_code(s, i)` | byte 0..255 at i, out of range -1 |
+| `str_slice(s, start, count)` | new string from byte slice |
+| `str_find(s, needle, start)` | substring byte index or -1 |
+| `str_count(s, needle)` | overlapping occurrence count (empty needle 0) |
+| `str_replace(s, from, to)` | non-overlapping global replace |
+| `seq_get(seq, i)` | array/typed array/`raw_slice`/`raw_ptr`/string/Map element |
+| `seq_get_opt(seq, i)` | out of bounds returns internal missing sentinel |
+| `seq_slice(seq, start)` | sequence slice |
+| `array_concat(a, b)` | concatenate arrays/typed arrays |
+| `seq_get` etc. | also supports typed arrays and Maps (Map takes keys) |
 
-### 21.3 动态对象/Map
+### 21.3 Dynamic Objects/Maps
 
-| 函数 | 说明 |
+| Function | Description |
 | --- | --- |
-| `map(...)` | 创建动态 Map，参数为 `key, value` 对 |
-| `map_set(m, k, v)` | 设置/新增键 |
-| `map_get(m, k)` | 读取键；不存在时返回 `nil` |
-| `map_has(m, k)` | 是否存在键 |
-| `map_delete(m, k)` | 删除键 |
-| `map_keys(m)` / `map_values(m)` | 返回键/值数组 |
-| `obj_get_opt(obj, key_id)` | 低层按 key id 读可选字段 |
-| `obj_rest(...)` | 对象解构剩余字段的内部 helper |
-| `object_merge(a, b)` | 对象/Map 展开合并 |
-| `object_put(obj, key_id, val)` | 低层对象字段写入 |
-| `nested_set(obj, path, val)` | 低层嵌套字段设置 helper |
-| `type_check(value, type_desc)` | 低层类型标注检查 helper |
+| `map(...)` | create dynamic Map from key/value pairs |
+| `map_set(m, k, v)` | set/add key |
+| `map_get(m, k)` | read key, absent returns `nil` |
+| `map_has(m, k)` | key presence |
+| `map_delete(m, k)` | delete key |
+| `map_keys(m)` / `map_values(m)` | key/value arrays |
+| `obj_get_opt(obj, key_id)` | low-level optional field read |
+| `obj_rest(...)` | internal object destructuring rest helper |
+| `object_merge(a, b)` | object/Map spread merge |
+| `object_put(obj, key_id, val)` | low-level field write |
+| `nested_set(obj, path, val)` | low-level nested field set helper |
+| `type_check(value, type_desc)` | low-level annotation check helper |
 
-### 21.4 类型转换与数学
+### 21.4 Conversions and Math
 
-类型转换：
+Type conversions:
 
 ```text
 int(x)  i8(x) i16(x) i32(x) i64(x)
 u8(x) u16(x) u32(x) u64(x) f32(x) f64(x)
 ```
 
-数学函数完整集合：
+Complete math function set:
 
 ```text
 abs fabs floor ceil round trunc sign fround sqrt cbrt pow
@@ -1850,64 +1879,57 @@ erf erfc gamma lgamma
 gcd lcm isqrt clz32 imul clamp min max
 ```
 
-数学函数类型规则摘要：
+Type rules summary:
 
-- 单参数浮点函数输入 `f32` 返回 `f32`，其他数值输入返回 `f64`；
-- 二元/三元浮点函数只要存在 `f64` 返回 `f64`，否则存在 `f32` 返回 `f32`，全整数返回 `f64`；
-- `abs` 保持整数类型；`floor/ceil/round/trunc` 对整数原样返回；`min/max/clamp` 返回选中参数原始类型；
-- `round` 使用 JavaScript `Math.round` 语义（0.5 向 `+∞`，保留 `-0`）；
-- `frexp(x)` 返回 `[mantissa, exponent]`，`modf(x)` 返回 `[fraction, integer]`；
-- `min/max/hypot/gcd/lcm` 支持 0 个或多个参数；`log(x[, base])`、`isclose(a,b[,rel_tol[,abs_tol]])` 支持可选参数；
-- `clz32`/`imul` 使用 ECMAScript ToUint32/ToInt32 语义。
+- Unary float funcs: `f32` input returns `f32`, other numeric returns `f64`;
+- Binary/ternary float funcs: any `f64` -> `f64`; else any `f32` -> `f32`; all
+  integer -> `f64`;
+- `abs` preserves integer type; `floor/ceil/round/trunc` integers unchanged;
+  `min/max/clamp` return original selected argument type;
+- `round` uses JavaScript `Math.round` (0.5 toward `+inf`, preserves `-0`);
+- `frexp(x)` -> `[mantissa, exponent]`, `modf(x)` -> `[fraction, integer]`;
+- `min/max/hypot/gcd/lcm` accept 0+ args; `log(x[, base])`,
+  `isclose(a,b[,rel_tol[,abs_tol]])` optional args;
+- `clz32`/`imul` ECMAScript ToUint32/ToInt32 semantics.
 
-### 21.5 JSON、正则、编码与加密
+### 21.5 JSON, Regex, Encoding and Crypto
 
-| 函数 | 说明 |
+| Function | Description |
 | --- | --- |
-| `json_parse(s)` | 解析 JSON 字符串 |
-| `json_stringify(v)` | 序列化 JSON；typed array 输出数组 |
-| `md5_hex(data)` | 返回 32 位 hex 字符串；支持字符串/byte/typed array |
-| `sha256_hex(data)` | 返回 SHA-256 hex 字符串 |
+| `json_parse(s)` | parse JSON string |
+| `json_stringify(v)` | serialize JSON; typed array as array |
+| `md5_hex(data)` | 32-char hex; string/byte/typed array |
+| `sha256_hex(data)` | SHA-256 hex string |
 | `base64_encode(data)` / `base64_decode(s)` | Base64 |
-| `url_encode(s)` / `url_decode(s)` | URL 编解码 |
-| `random_bytes(n)` | 返回 n 字节安全随机数据 |
-| `regex(pattern, flags)` | 构造正则值（通常直接用正则字面量） |
-| `regex_match(re, s)` | 整串匹配，返回 bool |
-| `regex_search(re, s)` | 任意位置查找，返回 bool |
-| `regex_find(re, s)` | 返回首个匹配字符串或 nil |
-| `regex_index(re, s)` | 返回字节下标或 -1 |
-| `regex_replace(re, s, repl)` | 支持 `g` 全局和 `$1`/`\1` 捕获组 |
-| `regex_split(re, s)` | 返回字符串数组 |
+| `url_encode(s)` / `url_decode(s)` | URL encoding |
+| `random_bytes(n)` | n secure random bytes |
+| `regex(pattern, flags)` | construct regex value |
+| `regex_match(re, s)` | full-string match bool |
+| `regex_search(re, s)` | anywhere match bool |
+| `regex_find(re, s)` | first match string or nil |
+| `regex_index(re, s)` | byte index or -1 |
+| `regex_replace(re, s, repl)` | supports `g` global and `$1`/`\1` captures |
+| `regex_split(re, s)` | array of strings |
 
-### 21.6 文件、路径、OS、时间、进程与网络
+### 21.6 Files, Paths, OS, Time, Processes and Network
 
-文件系统：
+Filesystem:
 
 ```text
-read_file(path)
-write_file(path, data)
-append_file(path, data)
+read_file(path) write_file(path, data) append_file(path, data)
 file_stat(path)       // {size, mode, mtime, is_dir, is_file, uid}
-list_dir(path)
-path_exists(path)
-remove_file(path)
-rename_file(src, dst)
-make_dir(path)
-remove_dir(path)
+list_dir(path) path_exists(path)
+remove_file(path) rename_file(src, dst) make_dir(path) remove_dir(path)
 ```
 
-路径：
+Paths:
 
 ```text
-path_join(...)
-path_dirname(path)
-path_basename(path)
-path_extname(path)
-path_is_abs(path)
-path_normalize(path)
+path_join(...) path_dirname(path) path_basename(path)
+path_extname(path) path_is_abs(path) path_normalize(path)
 ```
 
-环境、目录与时间：
+Environment, cwd, time:
 
 ```text
 env_get(name) env_set(name, value) env_all()
@@ -1915,7 +1937,7 @@ getcwd() chdir(path) getpid() platform()
 now_ms() now_us() monotonic_ms() sleep_ms(ms)
 ```
 
-子进程与管道：
+Processes and pipes:
 
 ```text
 proc_spawn(cmd) / proc_wait(pid) / proc_try_wait(pid) / proc_kill(pid, sig)
@@ -1926,32 +1948,28 @@ proc_kill_handle(handle[, sig])
 fd_read(fd[, max]) / fd_write(fd, data) / fd_close(fd)
 ```
 
-`proc_run` 返回 `{code, stdout, stderr, timed_out}`；`proc_start` 返回含 `pid/in/out/err` 的 handle Map；options 支持 `{timeout_ms, cwd, env, stdin, args}`。
-async task 中 `proc_wait` 使用 `pidfd_open`（Linux）/`EVFILT_PROC`（macOS）等待退出，
-`proc_run`/`proc_wait_handle` 使用多 fd + 子进程退出事件的状态机，同时读写 stdin/
-stdout/stderr，不阻塞其他 async 任务；取消捕获会关闭 pipe、终止并回收 child。
-非 async 上下文保持同步捕获语义。`fork`/`exec` 本身仍是同步调用。
+`proc_run` returns `{code, stdout, stderr, timed_out}`; `proc_start` returns
+handle Map with `pid/in/out/err`; options `{timeout_ms, cwd, env, stdin, args}`.
+Inside async tasks `proc_wait` uses `pidfd_open` (Linux)/`EVFILT_PROC` (macOS),
+`proc_run`/`proc_wait_handle` use multi-fd + child exit event state machine
+reading/writing stdin/stdout/stderr without blocking other async tasks;
+cancelling capture closes pipes, kills and reaps child. Non-async contexts remain
+synchronous. `fork`/`exec` themselves synchronous.
 
-网络与 HTTP：
+Network and HTTP:
 
 ```text
-tcp_listen(port)
-tcp_connect(port)
-sock_accept(fd)
-sock_read(fd)
-sock_write(fd, s)
-sock_close(fd)
-sock_error(fd)
-net_watch(fd, events)
-net_wait(timeout_ms)
-net_ready(i)
-http_get(url[, timeout_ms])
-http_post(url[, body][, timeout_ms])
+tcp_listen(port) tcp_connect(port) sock_accept(fd)
+sock_read(fd) sock_write(fd, s) sock_close(fd) sock_error(fd)
+net_watch(fd, events) net_wait(timeout_ms) net_ready(i)
+http_get(url[, timeout_ms]) http_post(url[, body][, timeout_ms])
 ```
 
-`net_watch` events：`1` 可读、`2` 可写、`3` 两者、`0` 注销。`http_get/http_post` 返回 `{status, headers, body}`；async task 内明文 HTTP 和 https curl 子进程回退都走事件驱动等待。
+`net_watch` events: `1` readable, `2` writable, `3` both, `0` unregister.
+`http_get/http_post` return `{status, headers, body}`; inside async, plain HTTP
+and https curl child-process fallback use event-driven waits.
 
-### 21.7 协程、线程与同步
+### 21.7 Coroutines, Threads, Sync
 
 ```text
 resume(co[, value]) / send(co, value) / coroutine_done(co)
@@ -1978,22 +1996,25 @@ cond() / cond_wait / cond_signal / cond_broadcast / cond_free
 mutex_lock_async(mu) / cond_wait_async(cv, mu)
 ```
 
-async 调度说明：
+Async scheduling notes:
 
-- `async fn` 调用自动进入 ready queue；事件循环在 kqueue（macOS）/epoll（Linux）
-  上统一等待 task 完成、timer deadline 和 fd 可读/可写；
-- `await_all` / `await_any` 不自动取消其余任务；`await_timeout` 与 `task_cancel`
-  会级联取消目标任务的子任务和当前 await 目标；
-- async task 内的 `sleep_ms`、`sock_*`、`tcp_connect`、明文 `http_get/http_post`、
-  https curl 回退、`proc_wait`、`proc_run`、`proc_wait_handle`、`fd_read/fd_write`、
-  pthread 等待以及 `mutex_lock`/`cond_wait` 会自动合作式挂起；`mutex_lock_async` /
-  `cond_wait_async` 是显式别名，非 async 调用保持原有非阻塞/同步或 OS 阻塞语义；
-- async task 取消 `cond_wait` 时 mutex 已释放且不会自动重新持有；pthread worker 本身
-  不会被取消，只解除等待者的等待，之后仍可 `join`/`await` 或在 VM 退出时回收；
-- 程序结束前自动 drain 剩余任务；未观察的后台任务错误会作为 uncaught throw 报出；
-- `task<T>` / `coroutine<T>` 可作为类型标注，`await` 解包为 `T`。
+- `async fn` calls auto-enter ready queue; event loop on kqueue(macOS)/epoll(Linux)
+  waits for task completion, timer deadlines, fd readability/writability together;
+- `await_all`/`await_any` don't auto-cancel other tasks; `await_timeout` and
+  `task_cancel` cascade-cancel target child tasks and current await targets;
+- Inside async tasks `sleep_ms`, `sock_*`, `tcp_connect`, plain `http_get/http_post`,
+  https curl fallback, `proc_wait`, `proc_run`, `proc_wait_handle`,
+  `fd_read/fd_write`, pthread waits and `mutex_lock`/`cond_wait` automatically
+  suspend cooperatively; `mutex_lock_async`/`cond_wait_async` explicit aliases;
+  non-async calls preserve original non-blocking/sync or OS-blocking semantics;
+- Cancelling `cond_wait` in async leaves mutex released and does not reacquire;
+  pthread worker itself isn't cancelled, only waiters' wait is released; later
+  join/await or VM exit can reclaim it;
+- Program end auto-drains remaining tasks; unobserved background task errors
+  reported as uncaught throw;
+- `task<T>` / `coroutine<T>` annotations; `await` unwraps to `T`.
 
-### 21.8 Typed Array 构造器
+### 21.8 Typed Array Constructors
 
 ```text
 int_array, i8_array, i16_array, i32_array, i64_array
@@ -2005,36 +2026,37 @@ uint8_array, uint16_array, uint32_array, uint64_array
 float32_array, float64_array
 ```
 
-### 21.9 Raw Memory 内建函数
+### 21.9 Raw Memory Builtins
 
-| 函数 | 说明 |
+| Function | Description |
 | --- | --- |
-| `raw_alloc<T>(n)` | `calloc` 分配并清零 `n` 个 `T`，返回 `raw_slice<T>`；`T` 必须是具体数值类型，`n >= 0` |
-| `raw_null<T>()` | 返回空 `raw_ptr<T>`（地址 0） |
-| `raw_ptr_of(slice)` | `raw_slice<T>` -> `raw_ptr<T>`，无长度 |
-| `raw_slice_of(ptr, len)` | `raw_ptr<T>` + 非负长度 -> `raw_slice<T>` |
-| `raw_ptr_from_address<T>(u64)` | 把 FFI/`u64` 地址包装成 `raw_ptr<T>` |
-| `raw_slice_from_address<T>(u64, len)` | 把地址 + 长度包装成 `raw_slice<T>` |
-| `raw_address(raw)` | 返回 `raw_ptr`/`raw_slice` 的 64-bit 地址（`u64`） |
-| `raw_free_memory(raw)` | `free` 内部地址并把该 wrapper 的地址清 0；不清理其他别名，必须保证只释放一次 |
+| `raw_alloc<T>(n)` | `calloc` n zeroed T, returns `raw_slice<T>`; T concrete numeric, n >= 0 |
+| `raw_null<T>()` | null `raw_ptr<T>` (address 0) |
+| `raw_ptr_of(slice)` | `raw_slice<T>` -> `raw_ptr<T>`, no length |
+| `raw_slice_of(ptr, len)` | `raw_ptr<T>` + non-negative length -> `raw_slice<T>` |
+| `raw_ptr_from_address<T>(u64)` | wrap FFI/`u64` address into `raw_ptr<T>` |
+| `raw_slice_from_address<T>(u64, len)` | wrap address+length into `raw_slice<T>` |
+| `raw_address(raw)` | 64-bit address (`u64`) of raw_ptr/raw_slice |
+| `raw_free_memory(raw)` | `free` internal address and zero this wrapper's address; does not clear aliases, caller must free once |
 
-`raw_alloc<T>` / `raw_null<T>` / `raw_ptr_from_address<T>` / `raw_slice_from_address<T>`
-要求显式写出 `<T>`；缺少类型参数、`T` 非具体数值类型或参数数量错误会在编译期报错。
-`raw_ptr`/`raw_slice` 支持 `p[i]`、`s[i]`、`p +/- int`、`p == q`、`s == t`、`len(s)`、
-`foreach (v in s)`、`seq_get`/`seq_get_opt`；`raw_ptr` 索引不检查长度，`raw_slice` 索引
-做 bounds check。JIT 为 `int/i8/i16/u8/u16` 的 raw `GETIDX`/`SETIDX` 生成内联 fast
-path；负索引/宽索引、宽整数/浮点元素、`raw_free_memory`、地址/指针运算、raw 比较、
-FFI 传参和错误边回退共享 cold helper，语义与解释器一致。
+`raw_alloc<T>` / `raw_null<T>` / `raw_ptr_from_address<T>` /
+`raw_slice_from_address<T>` require explicit `<T>`; missing/wrong type args are
+compile errors. Raw supports `p[i]`, `s[i]`, `p +/- int`, `p == q`, `s == t`,
+`len(s)`, `foreach (v in s)`, `seq_get`/`seq_get_opt`; raw_ptr indexing unchecked,
+raw_slice bounds-checked. JIT inline fast path for `int/i8/i16/u8/u16` raw
+GETIDX/SETIDX; negative/wide index, wide/float elements, `raw_free_memory`,
+address/pointer ops, raw comparisons, FFI passing/error edges use shared cold
+helpers with identical semantics.
 
-## 22. 标准库模块
+## 22. Standard Library Modules
 
-标准库位于 `stdlib/std/`，通过 `import "std/<name>"` 导入：
+Located in `stdlib/std/`, import via `import "std/<name>"`:
 
-| 模块 | 导出内容 |
+| Module | Exports |
 | --- | --- |
-| `std/fs` | `read`, `write`, `append`, `stat`, `list`, `exists`, `remove`, `rename`, `mkdir`, `rmdir` 以及对应 `*_file` 名称 |
-| `std/os` | `getenv`, `setenv`, `env`, `cwd`, `chdir`, `pid`, `platform`, `run`, `run_args`, `run_full`, `start`, `start_args`, `wait`, `kill`, `sleep`, `fd_read`, `fd_write`, `fd_close`, `proc_run`, `proc_start` 等 |
-| `std/path` | `join`, `dirname`, `basename`, `extname`, `is_absolute`, `normalize` 及 `path_*` 别名 |
+| `std/fs` | `read`, `write`, `append`, `stat`, `list`, `exists`, `remove`, `rename`, `mkdir`, `rmdir` and corresponding `*_file` names |
+| `std/os` | `getenv`, `setenv`, `env`, `cwd`, `chdir`, `pid`, `platform`, `run`, `run_args`, `run_full`, `start`, `start_args`, `wait`, `kill`, `sleep`, `fd_read`, `fd_write`, `fd_close`, `proc_run`, `proc_start`, etc. |
+| `std/path` | `join`, `dirname`, `basename`, `extname`, `is_absolute`, `normalize` and `path_*` aliases |
 | `std/time` | `now_ms`, `now_us`, `monotonic_ms`, `sleep_ms` |
 | `std/json` | `parse`, `stringify`, `json_parse`, `json_stringify` |
 | `std/crypto` | `sha256_hex`, `md5_hex`, `base64_encode`, `base64_decode`, `random_bytes` |
@@ -2044,94 +2066,104 @@ FFI 传参和错误边回退共享 cold helper，语义与解释器一致。
 | `std/net` | `listen`, `connect`, `accept`, `read`, `write`, `close`, `error`, `watch`, `wait`, `ready` |
 | `std/kmp` | `bytes_of`, `build_prefix_bytes`, `search_bytes_from`, `search_bytes`, `count_bytes`, `prefix_function`, `search_from`, `search`, `count`, `kmp_prefix`, `kmp_search`, `kmp_count` |
 
-## 23. CLI 选项
+## 23. CLI Options
 
 ```text
 tj [options] file.tj
-tj [options] -              # 从 stdin 读取
+tj [options] -              # read source from stdin
 ```
 
-| 选项 | 说明 |
+| Option | Description |
 | --- | --- |
-| `--no-jit` | 只运行字节码解释器 |
-| `--jit-threshold N` | 达到 N 次调用/循环回边后触发 JIT 编译（默认 64） |
-| `--arg N` | 传入整数参数，`arg()` 读取 |
-| `--str-arg S` | 传入字符串参数，`str_arg()` 读取 |
-| `--stats` | 输出可读内存/运行时统计到 stderr |
-| `--json` | 输出 JSON 统计 |
-| `--gc-end` | 结束时强制完整 GC |
-| `--dump-bytecode` | 打印字节码反汇编 |
-| `--dump-jit` | 打印已编译函数和代码大小 |
-| `--dump-ir` | 打印编译期瞬态 SSA IR |
-| `--check` | 执行强制静态类型检查/推导并编译，不执行 |
-| `--zygote SOCKET` | 预热 VM/公共模块后启动 Unix socket Zygote 服务，每个任务 fork 子进程 |
-| `--zygote-call SOCKET FN` | 向 Zygote 服务提交任务函数调用，配合 `--arg`/`--str-arg` 传参 |
-| `--cache-daemon SOCKET` | 启动 artifact + 共享 JIT native code cache daemon（两个 LRU 各默认 64 MiB） |
-| `--cache-socket SOCKET` | 从 daemon 获取校验后的 mmap artifact，并启用共享 JIT native code cache；失败时回退本地编译/执行 |
-| `--cache-stats SOCKET` | 查询 cache daemon 的 module 与 JIT 指标并输出 JSON |
-| `--cache-max-bytes N` | 限制缓存字节数（daemon artifact / JIT blob 各默认 64 MiB；Phase 1 源缓存默认 16 MiB） |
-| `--cache-dir DIR` | daemon 持久化 `ModuleArtifact` 缓存目录（0600 文件、原子 rename） |
-| `--cache-compile-jobs N` | daemon 同时运行的编译子进程数（默认 1，范围 1–16；用于内存预算控制） |
-| `--cache-verify` | 客户端强制完整重算 artifact hash（默认信任同用户本地 daemon；仍校验 header/依赖 stat） |
-| `--compile-artifact OUT` | 将源文件及其 import 预编译为 `ModuleArtifact` 文件 |
-| `--artifact FILE` | 直接加载并运行预编译 artifact 文件 |
-| `--no-module-cache` | 关闭 Phase 1 进程内源文件/展开源码/路径解析缓存 |
-| `--help` / `--version` | 帮助/版本 |
+| `--no-jit` | interpreter only |
+| `--jit-threshold N` | JIT after N calls/loop backedges (default 64) |
+| `--arg N` | integer argument, read via `arg()` |
+| `--str-arg S` | string argument, read via `str_arg()` |
+| `--stats` | human-readable memory/runtime report to stderr |
+| `--json` | JSON stats |
+| `--gc-end` | force full GC at end |
+| `--dump-bytecode` | print bytecode disassembly |
+| `--dump-jit` | print compiled functions and code sizes |
+| `--dump-ir` | print transient compile-time SSA IR |
+| `--check` | run mandatory static type check/inference and compile, don't execute |
+| `--zygote SOCKET` | prewarm VM/modules then Unix socket Zygote server, fork per task |
+| `--zygote-call SOCKET FN` | submit task function call to Zygote with `--arg`/`--str-arg` |
+| `--cache-daemon SOCKET` | start artifact + shared JIT native-code cache daemon (two LRUs default 64 MiB each) |
+| `--cache-socket SOCKET` | fetch validated mmap artifact from daemon and enable shared JIT code cache; fallback local compile/execution |
+| `--cache-stats SOCKET` | query cache daemon module/JIT metrics as JSON |
+| `--cache-max-bytes N` | limit cache bytes (daemon artifact/JIT blob each default 64 MiB; Phase 1 source cache default 16 MiB) |
+| `--cache-dir DIR` | daemon persistent `ModuleArtifact` cache dir (0600 files, atomic rename) |
+| `--cache-compile-jobs N` | concurrent daemon compile children (default 1, range 1-16; memory budget control) |
+| `--cache-verify` | client forces full artifact hash recomputation (default trusts same-user local daemon; still checks header/dep stat) |
+| `--compile-artifact OUT` | precompile source + imports to `ModuleArtifact` file |
+| `--artifact FILE` | directly load and run precompiled artifact file |
+| `--no-module-cache` | disable Phase 1 in-process source/expanded-source/path cache |
+| `--help` / `--version` | help/version |
 
-Zygote 的常驻 IPC 客户端用法、二进制协议和跨语言实现示例见
-[docs/ZYGOTE_IPC.md](ZYGOTE_IPC.md)。
+Persistent IPC client, binary protocol and cross-language examples:
+[docs/ZYGOTE_IPC.md](ZYGOTE_IPC.md).
+Two-level module cache (Phase 1 stat-validated source/expanded cache, Zygote
+parent preload, Phase 2 artifact cache daemon/shared mmap/cascading invalidation/
+metrics) and Scheme C shared JIT native code cache:
+[docs/MODULE_CACHE.md](MODULE_CACHE.md).
 
-`import` 的两级模块缓存（Phase 1 stat-validated 源/展开缓存、Zygote 父进程预加载、
-Phase 2 artifact cache daemon / 共享 mmap / 依赖级联失效 / 指标）以及 Scheme C
-共享 JIT native code cache 见 [docs/MODULE_CACHE.md](MODULE_CACHE.md)。
-
-面向 shell-only agent 的低启动延迟独立客户端：
+Low-startup standalone client for shell-only agents:
 
 ```sh
 tinyjit-ipc-cli SOCKET FUNCTION [--arg N]... [--str-arg S]
 TINYJIT_SOCKET=SOCKET tinyjit-ipc-cli FUNCTION [--arg N]...
 ```
 
-它由 `make` 或 `make ipc-cli` 构建，不链接编译器/VM/JIT，仅实现 Zygote IPC
-协议 v1，输出、错误与退出码语义与 `tj --zygote-call` 一致；启动对比见
-[bench/IPC_CLI.md](../bench/IPC_CLI.md)。
+Built by `make` or `make ipc-cli`; links no compiler/VM/JIT, implements only
+Zygote IPC protocol v1, output/error/exit semantics identical to
+`tj --zygote-call`.
 
-## 24. 当前限制与未实现的常见语法
+## 24. Current Limitations and Missing Common Syntax
 
-### 24.1 语言限制
+### 24.1 Language Limitations
 
-- 原生 JIT 仅实现 ARM64（Apple Silicon 验证；其他架构回退解释器）；
-- 每个函数最多 255 个活跃寄存器槽；跳转偏移为 16-bit；普通对象字面量字段受寄存器窗口限制（约 127 字段）；
-- 普通数组定长，`append` 返回新数组；对象静态字段定长，需要任意动态 key 时使用对象 Map 降级或 `map()`；
-- 强制静态类型检查/类型推导始终开启（见 9.1.1）；动态边界（`any`/未知类型）仍保留
-  运行时检查，不提供完整 Hindley-Milner 泛型语法；未标注参数在调用点类型冲突时
-  自动拓宽为动态 `any`；
-- `parallel for/foreach` 目前是单 VM 顺序执行并保留 hint，不自动多核；
-- 每个 fiber 固定 64 KiB 原生 C 栈；没有抢占式调度；死循环不会自动让出；
-- 闭包捕获是快照式、每个闭包独立捕获槽，不提供跨闭包共享可变 upvalue；
-- `try/catch` 不能捕获普通运行时错误（只捕获显式 `throw`）；无 `finally`；
-- `extern fn` 仅 ARM64 ABI、最多 8 参数、不能按值返回 C struct；
-- `raw_ptr<T>` / `raw_slice<T>` 的底层内存不受 GC 管理，需要手动 `raw_free_memory`；
-  不能把可能被 GC 移动的 GC 堆对象地址保存为 raw 指针；`raw_ptr` 索引不做边界检查，
-  重复释放/悬空指针/错误长度由调用者负责；
-- `asm` 只支持 `x0..x17` 的有限直通 ALU 指令子集，不支持内存访问/分支/调用；
-- 标准库不是完整 POSIX/Node/Python 兼容库，而是当前列出的薄封装 builtin 集合。
+- Native JIT ARM64 only (Apple Silicon verified; other archs fallback interpreter);
+- Max 255 active register slots per function; 16-bit jump offsets; ordinary object
+  literal fields limited by register window (~127 fields);
+- Ordinary arrays fixed-length, `append` returns new array; static object fields
+  fixed, dynamic keys require Map fallback/`map()`;
+- Mandatory static type checking/inference always on (see 9.1.1); dynamic
+  boundaries (`any`/unknown) keep runtime checks; no full Hindley-Milner generic
+  syntax; unannotated params conflicting across call sites widen to dynamic `any`;
+- `parallel for/foreach` currently single-VM sequential with hint; no automatic
+  multi-core;
+- Each fiber fixed 64 KiB native C stack; no preemptive scheduling; infinite loop
+  doesn't yield automatically;
+- Closure capture is snapshot-style, each closure own capture slot; no shared
+  mutable upvalue across closures;
+- `try/catch` cannot catch ordinary runtime errors (only explicit `throw`); no
+  `finally`;
+- `extern fn` ARM64 ABI only, max 8 params, cannot return C struct by value;
+- `raw_ptr`/`raw_slice` underlying memory unmanaged by GC, requires manual
+  `raw_free_memory`; cannot store addresses of movable GC heap objects; raw_ptr
+  indexing no bounds check; double-free/dangling/wrong length caller
+  responsibility;
+- `asm` limited straight-line ALU subset on `x0..x17`, no memory/branch/call;
+- Stdlib is not full POSIX/Node/Python-compatible library, only listed thin
+  builtin wrappers.
 
-### 24.2 尚未实现的常见语法（不要当作可用特性）
+### 24.2 Common Syntax NOT Implemented (Do Not Treat as Available)
 
-当前实现**没有**：
+- `const`, `var`, implicit variable declaration;
+- compound assignment/increment `+=`, `-=`, `*=`, `++`, `--`;
+- ternary `cond ? a : b`;
+- `switch`/`case`, `do ... while`, `until`;
+- `try ... finally`, catchable ordinary runtime errors;
+- class `extends` inheritance, `super`, `static` members, visibility modifiers,
+  interface/trait;
+- template strings, single-quoted strings, multiline strings, string
+  interpolation;
+- hexadecimal/binary/octal integers, digit separators;
+- language-level bitwise operators `& | ^ << >> ~` (use `asm`);
+- user-defined operator overload, macros, generic function type parameters;
+- runtime dynamic `eval` / dynamic `import(variable)` compilation;
+- sharing ordinary heap objects across pthreads (use deep-copied params or
+  atomic/mutex/cond handles).
 
-- `const`、`var`、隐式变量声明；
-- `+=`、`-=`、`*=`、`++`、`--` 等复合赋值/自增；
-- 三元 `cond ? a : b`；
-- `switch` / `case`、`do ... while`、`until`；
-- `try ... finally`、catchable 的普通 runtime error；
-- `class` 继承 `extends`、`super`、`static` 成员、访问修饰符、接口/trait；
-- 模板字符串、单引号字符串、多行字符串、字符串插值；
-- 十六进制/二进制/八进制整数、数字分隔符；
-- 语言级位运算符 `& | ^ << >> ~`（只能通过 `asm`）；
-- 用户自定义运算符重载、宏、泛型函数类型参数；
-- 运行时动态 `eval` / 动态 `import(variable)` 编译；
-- 普通语言变量的跨 pthread 共享堆对象（需通过深拷贝参数或 atomic/mutex/cond 句柄）。
-
-如需扩展这些语法，应优先保持现有值编码、GC 根模型、内存统计和 `tests/run.sh` 回归语义不变。
+When extending syntax, prioritize preserving existing value encoding, GC root
+model, memory statistics and `tests/run.sh` regression semantics.

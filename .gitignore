@@ -16,7 +16,4 @@ __pycache__/
 *.swp
 *.swo
 
-# Runtime state / temporary build output
-temp/build/
-temp/state.txt
 *.sock

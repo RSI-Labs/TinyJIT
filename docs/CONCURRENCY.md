@@ -1,29 +1,38 @@
-# TinyJIT 并发模型
+# TinyJIT Concurrency Model
 
-## 结论先行
+## Summary First
 
-TinyJIT 的主 VM 是**紧凑堆、移动 GC、单线程访问**，同时提供三层并发能力：
+The TinyJIT main VM is a **packed-heap, moving-GC, single-threaded** runtime that
+also provides three levels of concurrency:
 
-- **真正的 async/await 事件循环**：`async fn` 调用创建 task 并排入 ready queue；
-  单线程调度器用 kqueue（macOS）/epoll（Linux）同时等待 task 完成、timer deadline 和
-  fd 可读/可写；支持组合器、取消级联、超时、错误传播、死锁检测和自动 drain。
-- **协作式 fiber**：`coroutine` / `yield` / 含 `yield` 的 `thread` 与 `spawn` 共用
-  `ucontext` fiber 运行时，返回 4 B `HJ_FIBER` 句柄；coroutine 只在
-  `resume/send/await` 时执行，async/spawn 任务进入事件循环自动调度。
-- **真正的 OS pthread**：`pthread fn`、`pthread f(args)`、`pthread_spawn` /
-  `pthread_create` 使用 POSIX `pthread_create`，每个 worker 拥有独立 VM/堆/GC；
-  参数和结果深拷贝，共享状态通过全局 atomic/mutex/cond 句柄传递。
+- **Real `async/await` event loop**: calling an `async fn` creates a task and
+  pushes it onto the ready queue. A single-threaded scheduler uses kqueue (macOS) /
+  epoll (Linux) to wait simultaneously for task completion, timer deadlines and
+  fd readability/writability. It supports combinators, cascading cancellation,
+  timeouts, error propagation, deadlock detection and automatic drain.
+- **Cooperative fibers**: `coroutine`, `yield`, `thread` containing `yield`, and
+  `spawn` share a `ucontext` fiber runtime returning a 4 B `HJ_FIBER` handle.
+  Coroutines execute only on `resume`/`send`/`await`; async/spawn tasks enter the
+  event loop and are scheduled automatically.
+- **Real OS pthreads**: `pthread fn`, `pthread f(args)`, `pthread_spawn` and
+  `pthread_create` use POSIX `pthread_create`. Each worker owns an independent
+  VM, heap and GC; arguments and results are deep-copied; shared state is passed
+  through global atomic/mutex/cond handles.
 
-async/await 仍是**单 VM、单 OS 线程、非抢占式**的：CPU 密集任务会阻塞同一事件循环中的
-其他任务；要利用多核必须使用 `pthread` 或子进程。`parallel for` / `parallel foreach`
-仍是确定性顺序执行并保留 parallel hint，不冒充共享堆多线程。
+`async/await` remains **single-VM, single-OS-thread and non-preemptive**:
+CPU-bound tasks block other tasks in the same event loop. Use `pthread` or child
+processes for multi-core work. `parallel for` / `parallel foreach` remain
+deterministically sequential with a parallel hint; they do not pretend to be
+shared-heap multithreading.
 
-`raw_ptr<T>` / `raw_slice<T>`（别名 `raw_memory_ptr<T>` / `raw_memory_slice<T>`）
-提供不受 GC 管理的裸内存视图：同一 VM 内多个 fiber/task 共享地址空间，但 GC 不会
-保活或释放底层内存；pthread 深拷贝时只复制裸地址值而非底层内存，跨线程/跨 fiber 的
-同步与生命周期必须由调用者显式管理。详见 `docs/LANGUAGE.md` 8.3。
+`raw_ptr<T>` / `raw_slice<T>` (aliases `raw_memory_ptr<T>` /
+`raw_memory_slice<T>`) provide raw memory views not managed by GC. Fibers/tasks in
+one VM share an address space, but GC neither keeps raw memory alive nor frees
+it. Pthread deep copies copy only the bare address value, not underlying memory;
+callers explicitly manage synchronization and lifetime across threads/fibers.
+See `docs/LANGUAGE.md` Section 8.3 (or `docs/AGENT_SPEC.md`).
 
-## 语法与调用
+## Syntax and Calls
 
 ### Coroutine / yield
 
@@ -38,19 +47,19 @@ coroutine fn gen(n) {
   return -1;
 }
 
-let c = gen(3);           // 只创建 fiber，不执行函数体
-print(resume(c));         // 执行到第一个 yield，返回 0
-print(send(c, 5));        // 恢复并把 5 作为 yield 表达式的值，返回 10
-print(coroutine_done(c)); // 结束前 false，结束后 true
+let c = gen(3);           // only creates a fiber, does not run the body
+print(resume(c));         // run to the first yield, returns 0
+print(send(c, 5));        // resume with 5 as yield value, returns 10
+print(coroutine_done(c)); // false before finish, true after finish
 ```
 
-| 写法 | 语义 |
+| Form | Semantics |
 | --- | --- |
-| `coroutine fn f(...) {}` / `coroutine f(...) {}` | 声明 coroutine |
-| `yield expr;` / `let x = yield expr;` | 挂起当前 fiber；恢复时表达式值为传入值 |
-| `resume(co[, value])` | 从上次挂起点恢复，返回下一个 yield 值或最终 return 值 |
-| `send(co, value)` | 等价于 `resume(co, value)` |
-| `coroutine_done(co)` | fiber 是否已经结束 |
+| `coroutine fn f(...) {}` / `coroutine f(...) {}` | declare a coroutine |
+| `yield expr;` / `let x = yield expr;` | suspend the current fiber; on resume the expression yields the sent value |
+| `resume(co[, value])` | resume from the last yield, returning the next yielded value or final return value |
+| `send(co, value)` | equivalent to `resume(co, value)` |
+| `coroutine_done(co)` | whether the fiber has finished |
 
 ### Async / await
 
@@ -60,45 +69,49 @@ async fn mid(x) { return await leaf(x) + await leaf(x + 1); }
 
 let task = mid(3);
 print(await task);   // 25
-print(await 9);      // 普通值原样返回 9
+print(await 9);      // ordinary values pass through as 9
 
 let a = leaf(2);
 let b = leaf(3);
 print(await_all([a, b]));   // [4, 9]
 ```
 
-调用 `async fn` 会创建 task、复制实参/闭包环境并把 task 放入 ready queue；函数体在事件
-循环调度到它时开始运行，直到遇到 `await` / `yield` / `sleep_async` / fd wait 才让出。
-调用本身不会同步执行函数体。顶层代码结束后会自动 drain 剩余 async/spawn 任务，因此
-`await` 不是启动任务的唯一方式。
+Calling an `async fn` creates a task, copies arguments/closure environment and
+pushes the task onto the ready queue. Its body starts when the event loop
+schedules it and runs until `await` / `yield` / `sleep_async` / an fd wait yields
+the CPU. The call itself does not execute the body synchronously. After top-level
+code ends, remaining async/spawn tasks are drained automatically, so `await` is
+not the only way to start tasks.
 
-| 调用 | 语义 |
+| Call | Semantics |
 | --- | --- |
-| `async fn f(...) {}` / `async f(...)` | 声明 async 函数；函数体在事件循环中调度执行；`async fn(...) { ... }` 可作为 lambda，也可作为 class method/module 成员 |
-| `await expr` | 等待 task 完成并返回结果；普通值原样返回；async task 内等待 pthread 句柄时等待 per-VM self-pipe 完成通知（无定时轮询）；任务错误在此处重新抛出 |
-| `sleep_async(ms)` / `async_sleep(ms)` | 当前任务等待 timer deadline；async 内 `sleep_ms(ms)` 走同一路径 |
-| `run_event_loop([timeout_ms])` / `async_run([timeout_ms])` | 排空事件循环，返回本次完成的任务数；timeout 到点先返回并保留未完成任务；可在 async 内调用以驱动其他任务 |
-| `task_done(task)` / `async_done(task)` | 查询任务是否完成（含失败/取消） |
-| `task_cancel(task)` / `async_cancel(task)` | 取消任务并级联取消它创建的子任务及当前 await 目标；等待中的任务立即完成，运行中的任务在下一检查点终止 |
-| `await_all(tasks)` / `async_all(tasks)` | 等待任务数组并返回结果数组；任务失败会抛出；不会自动取消其余任务 |
-| `await_any(tasks)` / `await_race(tasks)` / `async_race(tasks)` | 返回最先完成（按完成序号）的任务结果；失败任务会抛出；不会自动取消其余任务 |
-| `await_timeout(task, ms)` / `with_timeout(task, ms)` | 带 deadline 等待；超时取消目标任务链并抛出 `"await timeout"` |
-| `async_pending()` | 返回当前已调度且未结束的任务数 |
+| `async fn f(...) {}` / `async f(...)` | declare an async function; body is scheduled by the event loop; `async fn(...) { ... }` works as lambda, class method and module member |
+| `await expr` | wait for a task and return its result; ordinary values pass through; inside async, waiting on a pthread handle waits for the per-VM self-pipe completion notification (no timer polling); task errors are rethrown here |
+| `sleep_async(ms)` / `async_sleep(ms)` | current task waits for a timer deadline; `sleep_ms(ms)` inside async takes the same path |
+| `run_event_loop([timeout_ms])` / `async_run([timeout_ms])` | drain the event loop, returning the number of tasks completed in this call; timeout returns early leaving tasks pending; callable inside async to drive other tasks |
+| `task_done(task)` / `async_done(task)` | whether the task is complete (including failed/cancelled) |
+| `task_cancel(task)` / `async_cancel(task)` | cancel a task and cascade-cancel its child tasks and current await target; waiting tasks become complete immediately, running tasks stop at the next checkpoint |
+| `await_all(tasks)` / `async_all(tasks)` | wait for a task array and return result array; a failed task throws; does not auto-cancel remaining tasks |
+| `await_any(tasks)` / `await_race(tasks)` / `async_race(tasks)` | return the first completed (by completion sequence) task result; failed tasks throw; does not auto-cancel the rest |
+| `await_timeout(task, ms)` / `with_timeout(task, ms)` | deadline wait; timeout cancels the target task chain and throws `"await timeout"` |
+| `async_pending()` | number of currently scheduled, unfinished tasks |
 
-错误和取消语义：
+Error and cancellation semantics:
 
-- 任务内未捕获的 `throw` 保存原始值；运行时错误保存格式化错误文本。`await` 观察到失败
-  任务时重新抛出，可用 `try/catch` 捕获；`error_observed` 防止同一错误在最终 drain 时
-  被当作“未观察错误”再次报告。
-- 没有任何等待者观察的失败任务会在事件循环 drain 结束（含程序退出前自动 drain）时报
-  `uncaught throw`。
-- 取消等待中的任务会立刻置为 DONE/cancelled、唤醒其等待者并释放 C 栈/上下文/值栈；
-  取消运行中的任务只设置标记，在当前任务下一次 `await`/`yield`/`sleep`/fd wait 检查点
-  或自取消时抛出 `"task cancelled"`。
-- `await_all` / `await_any` 在失败或先完成时不会自动取消兄弟任务；需要显式
-  `task_cancel` 或使用 `await_timeout`。
+- An uncaught `throw` in a task keeps the original value; a runtime error keeps
+  its formatted error text. `await` observing a failed task rethrows it, catchable
+  with `try/catch`; `error_observed` prevents the same error from being reported
+  again as an "unobserved error" during final drain.
+- A failed task with no observer reports `uncaught throw` when the event-loop
+  drain ends (including automatic drain before program exit).
+- Cancelling a waiting task immediately sets it to DONE/cancelled, wakes waiters
+  and frees its C stack/context/value stack. Cancelling a running task only sets a
+  flag; it throws `"task cancelled"` at the current task's next
+  `await`/`yield`/`sleep`/fd-wait checkpoint or on self-cancel.
+- `await_all` / `await_any` do not auto-cancel sibling tasks on failure or first
+  completion; use explicit `task_cancel` or `await_timeout`.
 
-组合器/事件循环例子：
+Combinator / event-loop example:
 
 ```text
 async fn work(ms, v) {
@@ -109,7 +122,7 @@ async fn work(ms, v) {
 let t0 = monotonic_ms();
 let a = work(120, "a");
 let b = work(120, "b");
-let both = await_all([a, b]);       // 两个 timer 并发，总耗时约 120ms
+let both = await_all([a, b]);       // both timers run concurrently, ~120ms total
 print(both);                        // [a, b]
 
 async fn hang() { await sleep_async(5000); return 1; }
@@ -118,11 +131,13 @@ try {
 } catch (e) {
   print(e);                         // await timeout
 }
-print(async_pending());             // 0：超时已取消目标链
+print(async_pending());             // 0: timeout cancelled the target chain
 ```
 
-如果存在等待任务但没有任何 ready task、timer 或可唤醒 fd，事件循环报
-`async deadlock: no ready task, timer, or fd can make progress`，而不是永久挂起。
+If waiting tasks exist but no ready task, timer, or wakeable fd can make
+progress, the event loop reports
+`async deadlock: no ready task, timer, or fd can make progress` instead of
+hanging forever.
 
 ### Thread / spawn / join
 
@@ -140,16 +155,17 @@ print(resume(a));    // start a, 1
 print(resume(b));    // start b, 2
 print(resume(a));    // end a, 2
 
-let s = spawn task("s", 5);  // 已调度 fiber，由事件循环/await/join 推进
+let s = spawn task("s", 5);  // scheduled fiber, driven by event loop/await/join
 print(join(s));              // start s / end s / 10
 ```
 
-带 `yield` 的 `thread fn` / `thread f(args)` 与 coroutine 共用 fiber 运行时；无 `yield`
-的 `thread fn` 自动作为真实 pthread 执行。`spawn f(args)` 接受任意非 builtin 函数值，
-创建已调度 fiber 并返回任务句柄；`join(task)` 对 fiber 等价于 `await task`，也会等待
-真实 pthread handle。
+`thread fn` / `thread f(args)` containing `yield` share the coroutine fiber
+runtime; `thread fn` without `yield` automatically runs as a real pthread.
+`spawn f(args)` accepts any non-builtin function value, creates a scheduled fiber
+and returns a task handle; `join(task)` is equivalent to `await task` for fibers
+and also waits for real pthread handles.
 
-### 真实 pthread 与同步原语
+### Real pthreads and Synchronization Primitives
 
 ```text
 let counter = atomic(0);
@@ -165,41 +181,53 @@ pthread fn worker(n, counter) {
   return n;
 }
 
-let a = worker(200000, counter);              // 直接调用 pthread fn 即启动 OS 线程
-let b = pthread worker(200000, counter);      // 或使用 pthread 前缀
-let c = pthread_spawn(worker, [1000, counter]); // 任意函数值 + 参数数组/直接参数
+let a = worker(200000, counter);              // calling pthread fn starts an OS thread
+let b = pthread worker(200000, counter);      // or use the pthread prefix
+let c = pthread_spawn(worker, [1000, counter]); // arbitrary function value + args array/args
 print(pthread_join(a), join(b), join(c), atomic_load(counter));
 ```
 
-- 每个 worker 创建独立 `VM`、堆、GC、值栈和函数元数据克隆；共享 Program 的只读
-  字节码/常量字节/名称表；默认 pthread 栈 1 MiB。worker 可独立运行 JIT。
-- 参数/闭包捕获值/数组/Map/对象/struct 在创建线程和 join 返回值时深拷贝（最多 64 层）；
-  普通堆对象不共享。跨线程修改数组应通过返回值或同步设计。
-- `raw_ptr<T>` / `raw_slice<T>` 参数/返回值在 pthread 深拷贝时只复制 **4-cell wrapper
-  和裸地址值**，不复制底层 `calloc`/FFI 内存；因此它可用于显式共享非 GC 内存，但
-  读写同步、越界/悬空/释放时机完全由调用者负责（配合 atomic/mutex/手动协议）。不要把
-  普通 GC 堆对象地址转成 raw 指针传给 worker，因为两边 GC 独立移动和回收对象。
-- 全局同步原语由进程级注册表管理，句柄是 29-bit int，可跨 worker 传递：
+- Each worker creates an independent `VM`, heap, GC, value stack and function
+  metadata clone; it shares the Program's read-only bytecode/constant bytes/name
+  table; default pthread stack is 1 MiB. Workers can independently run JIT code.
+- Arguments, closure captures, arrays, Maps, objects and structs are deep-copied
+  when creating a thread and when joining the return value (up to 64 levels);
+  ordinary heap objects are not shared. Cross-thread array modification should use
+  return values or a synchronization design.
+- For `raw_ptr<T>` / `raw_slice<T>` arguments/returns, pthread deep copy copies
+  only the **4-cell wrapper and bare address value**, not the underlying
+  `calloc`/FFI memory. It can therefore represent explicitly shared non-GC
+  memory, but read/write synchronization, bounds, dangling pointers and free
+  timing are entirely the caller's responsibility (use atomic/mutex/manual
+  protocols). Never convert an ordinary GC-heap object address into a raw pointer
+  passed to a worker: both GCs move and reclaim objects independently.
+- Global synchronization primitives live in a process-level registry; handles
+  are 29-bit ints passable across workers:
   - `atomic(initial)` / `atomic_load/store/add/sub/exchange/cas/free`
   - `mutex()` / `mutex_lock/trylock/unlock/free`
   - `cond()` / `cond_wait/signal/broadcast/free`
-  - 兼容别名：`pthread_create`、`pthread_mutex_init/lock/trylock/unlock/destroy`、
-    `pthread_cond_init/wait/signal/broadcast/destroy`、`pthread_sleep_ms`
-- worker 内未捕获错误保存在线程记录中，父线程 `join`/`await` 时以 `pthread failed: ...`
-  重新抛出；父 VM 销毁时 join 并清理尚未回收的线程。
-- 每个使用 pthread 的 VM **懒创建一组共享 self-pipe**（`PthreadVmState.wake_r/
-  wake_w`），worker 完成时先原子写 `done=true` 再写 1 字节；事件循环等 read 端，
-  可读时一次性唤醒所有等待者，之后立即 `pthread_join`。整个 VM 只有一组 wake fd，
-  不随线程数增长，也没有 1 ms 轮询。
-- async 任务中 `await`/`join` pthread 句柄、`mutex_lock`/`mutex_lock_async`、
-  `cond_wait`/`cond_wait_async` 均挂起 fiber，等待 unlock/signal/worker 完成写入的
-  self-pipe 通知，不阻塞同 VM 的其他 async 任务。同步上下文仍使用原生
-  `pthread_join`/`pthread_mutex_lock`/`pthread_cond_wait`。
-- pthread 等待被任务取消时只清除该 entry 的 `claimed` 标记并解除等待，不会杀死
-  worker；entry 保留在线程表里，之后可再次 `join`/`await`，或在 VM 退出时统一回收。
-- async `mutex_lock` 采用 trylock + 等待队列重试，`mutex_unlock` 向所有 async waiter
-  的 VM wake pipe 写通知；`cond_wait` 在注册 waiter 后释放 mutex，signal 从 async
-  waiter 队列弹出并标记 `signaled`，broadcast 同时唤醒 async 与 OS waiter。
+  - compatibility aliases: `pthread_create`, `pthread_mutex_init/lock/trylock/unlock/destroy`,
+    `pthread_cond_init/wait/signal/broadcast/destroy`, `pthread_sleep_ms`
+- Uncaught worker errors are stored on the thread record and rethrown by parent
+  `join`/`await` as `pthread failed: ...`; parent VM destruction joins and cleans
+  up unreclaimed threads.
+- Each VM using pthreads **lazily creates one shared self-pipe set**
+  (`PthreadVmState.wake_r/wake_w`). On completion a worker atomically writes
+  `done=true` then writes 1 byte; the event loop waits on the read end, wakes all
+  waiters at once when readable, then immediately `pthread_join`s. The VM has
+  only one wake-fd set, not growing with thread count, and no 1 ms polling.
+- In async tasks, `await`/`join` on pthread handles, `mutex_lock`/
+  `mutex_lock_async`, and `cond_wait`/`cond_wait_async` suspend the fiber waiting
+  for unlock/signal/worker-completion self-pipe notifications without blocking
+  other async tasks in the same VM. Synchronous contexts still use native
+  `pthread_join`/`pthread_mutex_lock`/`pthread_cond_wait`.
+- Cancelling a pthread wait only clears that entry's `claimed` flag and cancels
+  the wait; it does not kill the worker. The entry remains in the thread table
+  and can be joined/awaited later or reclaimed at VM exit.
+- Async `mutex_lock` uses trylock + wait-queue retries; `mutex_unlock` writes
+  notifications to all async waiters' VM wake pipes; `cond_wait` registers a
+  waiter then releases the mutex; `cond_signal` pops one async waiter and marks
+  `signaled`; `cond_broadcast` wakes async and OS waiters together.
 
 ### Parallel for / parallel foreach
 
@@ -213,257 +241,318 @@ parallel foreach (let x in [1, 2, 3]) {
 }
 ```
 
-当前语义：
+Current semantics:
 
-1. 完整解析 `parallel for`、`parallel foreach`、`parallel for (let x in arr)` 和无括号
-   `parallel foreach x in arr`；
-2. `break`/`continue`/循环块作用域与普通循环一致；
-3. 迭代按确定性顺序在当前 fiber 执行，共享变量/数组更新可预测且无需锁；
-4. 编译器在函数元数据 `reserved` 中记录 parallel hint，供未来调度器/独立 worker 使用。
+1. Fully parses `parallel for`, `parallel foreach`, `parallel for (let x in arr)`
+   and the parenthesis-free `parallel foreach x in arr`.
+2. `break`/`continue`/loop block scope follow ordinary loops.
+3. Iterations execute in deterministic order in the current fiber; shared
+   variable/array updates are predictable and need no locks.
+4. The compiler records a parallel hint in function metadata `reserved` for a
+   future scheduler/independent worker.
 
-真正并行可走独立 VM 的 `pthread` worker 或 POSIX 子进程；共享同一个紧凑堆/移动 GC
-需要 stop-the-world/锁协议，不符合当前内存优先设计。
+Real parallelism uses isolated-VM `pthread` workers or POSIX child processes.
+Sharing one packed heap/moving GC would require a stop-the-world/locking protocol
+that conflicts with the current memory-first design.
 
-## 运行时实现
+## Runtime Implementation
 
-### 调度器与事件循环
+### Scheduler and Event Loop
 
-`VM` 中新增的异步状态全部懒分配：
+Async state in `VM` is lazily allocated:
 
-- `async_ready`：环形 ready queue（`uint32_t` fiber index），初始 NULL，入队时按需 8→16...
-  增长；
-- `async_driver`：当前正在驱动事件循环的 fiber（主 fiber 或调用
-  `run_event_loop`/`await` 的任务）；
-- `async_backend`：kqueue（macOS）/epoll（Linux）fd，首次出现 fd 等待时才创建；
-- `async_fd_events` / `async_fd_cap`：fd→读/写关注位图，按最大 fd 倍增；
-- `async_event_buf` / `async_event_cap`：64 项事件缓冲，首次 fd poll 时分配；
-- `async_proc_pids` / `async_proc_count` / `async_proc_cap`：macOS kqueue
-  `EVFILT_PROC` 当前关注的 pid 列表，按需增长；
-- `async_seq`：任务完成序号，用于 `await_any` 选择最先完成的任务和统计完成数。
+- `async_ready`: ring ready queue (`uint32_t` fiber index), initially NULL,
+  grows 8->16... on enqueue;
+- `async_driver`: fiber currently driving the event loop (main fiber or a task
+  calling `run_event_loop`/`await`);
+- `async_backend`: kqueue (macOS) / epoll (Linux) fd, created only on the first
+  fd wait;
+- `async_fd_events` / `async_fd_cap`: fd->read/write interest bitmap, doubling
+  with max fd;
+- `async_event_buf` / `async_event_cap`: 64-entry event buffer, allocated on the
+  first fd poll;
+- `async_proc_pids` / `async_proc_count` / `async_proc_cap`: pids currently
+  watched by macOS kqueue `EVFILT_PROC`, grown on demand;
+- `async_seq`: task completion sequence number, used by `await_any` to choose the
+  first completed task and to count completions.
 
-`TjFiber` 扩展字段：
+`TjFiber` extended fields:
 
-- 状态：`READY` / `RUNNING` / `SUSPENDED` / `WAIT_TASK` / `WAIT_TIMER` /
-  `WAIT_FD` / `DONE` / `DEAD`；
-- 调度：`is_async`、`scheduled`、`async_queued`、`finish_seq`、`parent_index`；
-- 等待：`wait_targets/wait_ntargets/wait_cap`（等待一个或多个任务）、单 fd 快路径
-  `wait_fd/wait_events`、懒分配多 fd 列表 `wait_evlist/wait_nevents/wait_evcap`
-  （含 `revents`）、`wait_pid/wait_pid_ready`（macOS `EVFILT_PROC`）、
-  `wait_has_deadline`、`wait_deadline_ns`、`wait_timed_out`；
-- 错误/取消：`failed`、`cancelled`、`cancel_requested`、`error_observed`、
-  `has_error_value`、`has_uncaught_value`、`error_value`、`uncaught_value`、`error[192]`；
-- 独立异常跳转 `jmp_buf err_jmp` 与 `caller/index/parent_index`；
-- `cleanup_fn/cleanup_data`：异常、取消、fiber 释放/回收时执行一次的资源清理回调
-  （用于关闭异步 capture/pidfd 的 fd、结束子进程、释放 ByteBuf、解除 pthread
-  claim 或 mutex/cond waiter 链表节点）。
+- State: `READY` / `RUNNING` / `SUSPENDED` / `WAIT_TASK` / `WAIT_TIMER` /
+  `WAIT_FD` / `DONE` / `DEAD`.
+- Scheduling: `is_async`, `scheduled`, `async_queued`, `finish_seq`,
+  `parent_index`.
+- Waiting: `wait_targets/wait_ntargets/wait_cap` (one or more tasks), single-fd
+  fast path `wait_fd/wait_events`, lazily allocated multi-fd list
+  `wait_evlist/wait_nevents/wait_evcap` (with `revents`),
+  `wait_pid/wait_pid_ready` (macOS `EVFILT_PROC`), `wait_has_deadline`,
+  `wait_deadline_ns`, `wait_timed_out`.
+- Errors/cancellation: `failed`, `cancelled`, `cancel_requested`,
+  `error_observed`, `has_error_value`, `has_uncaught_value`, `error_value`,
+  `uncaught_value`, `error[192]`.
+- Independent exception jump `jmp_buf err_jmp` and `caller/index/parent_index`.
+- `cleanup_fn/cleanup_data`: one-shot resource cleanup callback invoked on
+  exception, cancel or fiber release/reclaim (closes async capture/pidfd fds,
+  terminates child processes, frees ByteBuf, releases pthread claims or
+  mutex/cond waiter list nodes).
 
-`tj_vm_async_drive()` 的核心循环：
+Core loop of `tj_vm_async_drive()`:
 
-1. `vm_async_notify_waiters()` 扫描 `WAIT_TASK` 任务：任一目标 DONE/DEAD 或 deadline
-   到期则转 READY 并重建任务等待；扫描 `WAIT_TIMER`/`WAIT_FD`：deadline 到期转 READY；
-2. 清空 ready queue：按 FIFO 恢复任务，任务完成或挂起后继续循环；挂起在 timer/fd/task
-   上的任务离开 ready queue；
-3. 没有 ready task 时计算最近 deadline 并调用 fd 后端：
-   - 存在 `WAIT_FD` 任务：`kevent`/`epoll_wait` 带 timeout 阻塞，最多 64 事件/轮；
-     单 fd 与多 fd 等待统一按 fd 关注位合并唤醒，macOS 同时处理
-     `EVFILT_PROC NOTE_EXIT`（Linux 子进程退出通过 `pidfd_open` 作为普通可读 fd
-     加入同一多 fd 等待）；
-   - 只有 timer/task deadline：`nanosleep` 到最近 deadline；
-   - 无 active 等待任务：退出；
-   - 有 active 任务但无 ready/timer/fd 可推进：报 `async deadlock`。
-4. `run_event_loop(timeout)` 传入外层总体 deadline；`await_timeout` 给目标任务等待加上
-   deadline；底层 fd wait 的 timeout 用于 HTTP 等操作，超时设置 `wait_timed_out`。
+1. `vm_async_notify_waiters()` scans `WAIT_TASK` tasks: if any target is
+   DONE/DEAD or a deadline expires, move to READY and rebuild task waiting;
+   scans `WAIT_TIMER`/`WAIT_FD`: move to READY on deadline expiry.
+2. Drain the ready queue in FIFO order; after a task completes or suspends,
+   continue the loop; tasks suspended on timer/fd/task leave the ready queue.
+3. With no ready task, compute the nearest deadline and call the fd backend:
+   - If `WAIT_FD` tasks exist: block in `kevent`/`epoll_wait` with timeout, up to
+     64 events per round; single-fd and multi-fd waits are merged by fd interest
+     bits; macOS also handles `EVFILT_PROC NOTE_EXIT` (Linux child exit joins the
+     same multi-fd wait via `pidfd_open` as an ordinary readable fd);
+   - Only timer/task deadlines: `nanosleep` until the nearest deadline;
+   - No active waiting tasks: exit;
+   - Active tasks exist but no ready/timer/fd can make progress: report
+     `async deadlock`.
+4. `run_event_loop(timeout)` supplies an outer overall deadline; `await_timeout`
+   adds a deadline to the target task wait; lower-level fd wait timeouts serve
+   operations such as HTTP, setting `wait_timed_out` on timeout.
 
-`tj_vm_run` / `tj_vm_call_closure_rooted` / `tj_vm_call_named` 在主体执行完后自动调用
-`tj_vm_async_drain(vm, false, 0)`，把剩余 async/spawn 任务推进至完成；之后
-`vm_async_report_unhandled` 报告从未被观察的失败任务。Zygote fork 时
-`tj_vm_async_after_fork` 关闭继承的 kqueue/epoll fd 并清空调度器队列/表，符合 zygote
-父进程必须 quiescent 的要求。
+`tj_vm_run` / `tj_vm_call_closure_rooted` / `tj_vm_call_named` automatically call
+`tj_vm_async_drain(vm, false, 0)` after the main body finishes, advancing
+remaining async/spawn tasks to completion; then `vm_async_report_unhandled`
+reports failed tasks never observed. During Zygote fork,
+`tj_vm_async_after_fork` closes inherited kqueue/epoll fds and clears scheduler
+queues/tables, matching the requirement that the zygote parent be quiescent.
 
 ### Async-aware IO
 
-以下调用在 async 任务上下文（`tj_vm_async_context(vm)`）中会自动挂起当前 fiber，并在
-fd 就绪时恢复，而不是阻塞整个 VM 线程：
+The following calls suspend the current fiber automatically in an async task
+context (`tj_vm_async_context(vm)`) and resume when the fd is ready, rather than
+blocking the whole VM thread:
 
-- `sock_accept` / `sock_read` / `sock_write` / `tcp_connect`（`src/net.c`）；
-- 明文 HTTP/1.1 `http_get` / `http_post` 的 connect/send/recv，以及 https 系统
-  `curl` 子进程回退的捕获，并支持总超时（`src/os.c`）；
-- async 内 `sleep_ms` 以及显式 `sleep_async`；
-- async 内 `fd_read` / `fd_write`：临时设置 `O_NONBLOCK`，EAGAIN 时注册读/写等待，
-  正常返回、异常或取消路径都会按 fiber 记录的 flags 恢复原 fd 状态。
-- async 内 `proc_wait(pid)`：Linux `pidfd_open()` / macOS `EVFILT_PROC NOTE_EXIT`
-  直接等待 child 退出，无定时轮询；
-- async 内 `proc_run` / `proc_wait_handle`：多 fd + 进程退出事件状态机同时处理
-  stdin/stdout/stderr，取消时关闭 pipe、杀并回收 child；
-- async 内 `await`/`join` pthread 句柄与 `mutex_lock`/`cond_wait`：通过 per-VM
-  self-pipe 完成/唤醒通知。
+- `sock_accept` / `sock_read` / `sock_write` / `tcp_connect` (`src/net.c`);
+- plain HTTP/1.1 `http_get` / `http_post` connect/send/recv and the https system
+  `curl` child-process fallback capture, with overall timeout support
+  (`src/os.c`);
+- `sleep_ms` inside async and explicit `sleep_async`;
+- `fd_read` / `fd_write` inside async: temporarily set `O_NONBLOCK`, register
+  read/write waiting on EAGAIN, and restore original fd flags from fiber records
+  on normal return, exception or cancellation;
+- `proc_wait(pid)` inside async: Linux `pidfd_open()` / macOS
+  `EVFILT_PROC NOTE_EXIT` directly wait for child exit, with no timer polling;
+- `proc_run` / `proc_wait_handle` inside async: multi-fd + child-exit event state
+  machine handles stdin/stdout/stderr concurrently; cancellation closes pipes,
+  kills and reaps the child;
+- `await`/`join` on pthread handles and `mutex_lock`/`cond_wait` inside async:
+  per-VM self-pipe completion/wakeup notification.
 
-仍为同步/阻塞的边界（在当前最小运行时中明确保留）：
+Still synchronous/blocking boundaries (explicitly kept in the minimal runtime):
 
-- `read_file` / `write_file` / `file_stat` / `list_dir` 等文件系统 API；
-- DNS `getaddrinfo`；
-- `fork`/`exec`、`pthread_create`、worker VM clone 与参数深拷贝等创建阶段本身；
-- 非 async 上下文中的 `proc_run`/`proc_wait_handle`/`pthread_join`/
-  `mutex_lock`/`cond_wait`（保留传统阻塞语义）；
-- 非 async 上下文中的文件/网络阻塞调用和 VM 退出时对未回收 worker 的 join。
+- filesystem APIs `read_file` / `write_file` / `file_stat` / `list_dir`, etc.;
+- DNS `getaddrinfo`;
+- `fork`/`exec`, `pthread_create`, worker VM clone and argument deep copy creation
+  stages themselves;
+- `proc_run`/`proc_wait_handle`/`pthread_join`/`mutex_lock`/`cond_wait` outside
+  async contexts (traditional blocking semantics preserved);
+- blocking file/network calls outside async and joining unreclaimed workers at VM
+  exit.
 
-### 异步子进程捕获
+### Async Child Process Capture
 
-`AsyncCapture` 是仅在 async `proc_run`/`proc_wait_handle`/`https curl` 期间存在的
-宿主堆状态机，记录 pid、三个非阻塞 pipe、剩余输入、已读 stdout/stderr、timeout
-起点和 `pidfd`（Linux）。每轮循环：
+`AsyncCapture` is a host-heap state machine existing only during async
+`proc_run`/`proc_wait_handle`/`https curl`; it records pid, three non-blocking
+pipes, remaining input, read stdout/stderr, timeout start and `pidfd` (Linux).
+Each loop:
 
-1. 尝试非阻塞写 stdin、循环读 stdout/stderr 直到 EAGAIN/EOF；
-2. `waitpid(pid, WNOHANG)` 收割退出状态；
-3. 用 `tj_vm_async_wait_events()` 同时等待可写 stdin、可读 stdout/stderr 以及子进程
-   退出（Linux `pidfd` 作为可读 fd；macOS 传 `pid` 注册 `EVFILT_PROC`）；
-4. 超时后 `SIGKILL` child，关闭 stdin，继续等待退出并排空剩余 stdout/stderr，最终
-   code 为 137、`timed_out=true`。
+1. Try non-blocking stdin writes and read stdout/stderr until EAGAIN/EOF.
+2. Reap exit status with `waitpid(pid, WNOHANG)`.
+3. Use `tj_vm_async_wait_events()` to wait simultaneously for writable stdin,
+   readable stdout/stderr and child exit (Linux `pidfd` as readable fd; macOS
+   passes `pid` to register `EVFILT_PROC`).
+4. On timeout `SIGKILL` the child, close stdin, keep waiting for exit and drain
+   remaining stdout/stderr; final code is 137 and `timed_out=true`.
 
-`tj_vm_async_wait_events()` 把调用者的 `TjAsyncEvent[]` 复制到 fiber 的懒分配
-`wait_evlist`（容量按最大需求复用），返回前把 fd 的 `revents` 写回并清零等待状态；
-macOS 的 pid watch 通过 `async_proc_pids` 表合并注册/注销 `EVFILT_PROC`。取消任务时
-`cleanup_fn` 关闭所有 fd、kill 并以阻塞 `waitpid(SIGKILL 后)` 回收 child，释放未完成的
-ByteBuf/input/capture 状态，避免 fd、内存和 zombie 泄漏。`proc_wait(pid)` 使用同一套
-pidfd/EVFILT_PROC 机制；若无可用 pidfd（旧 Linux 内核）才退回 5 ms 合作式 timer 检查。
+`tj_vm_async_wait_events()` copies caller `TjAsyncEvent[]` into the fiber's
+lazily allocated `wait_evlist` (capacity reused for max demand), writes fd
+`revents` back before returning and clears waiting state. macOS pid watches merge
+registration/unregistration of `EVFILT_PROC` through `async_proc_pids`. Task
+cancellation calls `cleanup_fn` to close all fds, kill and blocking-`waitpid`
+reap the child after SIGKILL, and free unfinished ByteBuf/input/capture state to
+avoid fd, memory and zombie leaks. `proc_wait(pid)` uses the same
+pidfd/EVFILT_PROC mechanism; only when no pidfd is available (old Linux kernels)
+does it fall back to 5 ms cooperative timer checks.
 
-`proc_start` 的 stdin 写入在 async 内使用 `write_all_fd_async()`，同样通过多 fd 等待
-POLLOUT 并带取消清理；非 async 路径保持 `write_all_fd`。
+`proc_start` stdin writes inside async use `write_all_fd_async()`, which waits
+for POLLOUT through multi-fd waits with cancellation cleanup; non-async paths use
+`write_all_fd`.
 
-### pthread 完成通知与 async 同步原语
+### Pthread Completion Notification and Async Sync Primitives
 
-`PthreadVmState` 在首次使用 pthread 时懒创建一组非阻塞 self-pipe
-（`wake_r`, `wake_w`），所有 worker 共享：
+`PthreadVmState` lazily creates one non-blocking self-pipe pair (`wake_r`,
+`wake_w`) on first use of pthreads, shared by all workers:
 
-- `pthread_entry_main` 完成时先 `__atomic_store(&e->done, true, release)`，再写入
-  1 字节到 `e->wake_w`（pipe 满则忽略，因为已有可读字节）；
-- async `pthread_try_join_value` 将 entry 标记 `claimed`，注册 cleanup hook，然后
-  等待 `wake_r` 可读；事件循环一次 `vm_async_wake_fd` 会标记所有等待 `wake_r` 的
-  fiber 为 READY，随后等待者才 drain pipe，保证不会误吞其他等待者的唤醒字节；
-- 等待者在 `done` 后清除 claimed、从链表移除 entry、`pthread_join` 并深拷贝结果；
-  若等待被取消，cleanup hook 仅清除 `claimed`，entry 留在 `PthreadVmState.head`，
-  worker 继续运行，后续 `join`/`await` 或 `pthread_vm_destroy` 会回收它。
+- On completion, `pthread_entry_main` does
+  `__atomic_store(&e->done, true, release)` then writes 1 byte to `e->wake_w`
+  (ignored if the pipe is full because readable bytes already exist).
+- Async `pthread_try_join_value` marks the entry `claimed`, registers a cleanup
+  hook, then waits for `wake_r` readability. One event-loop
+  `vm_async_wake_fd` marks all fibers waiting on `wake_r` READY; waiters then
+  drain the pipe, ensuring no waiter swallows another waiter's wake byte.
+- After `done`, the waiter clears `claimed`, unlinks the entry, `pthread_join`s
+  and deep-copies the result. If cancelled while waiting, the cleanup hook only
+  clears `claimed`; the entry stays in `PthreadVmState.head`, the worker keeps
+  running, and a later `join`/`await` or `pthread_vm_destroy` reclaims it.
 
-异步 `mutex_lock`/`cond_wait`：
+Async `mutex_lock`/`cond_wait`:
 
-- `SyncEntry` 增加受全局 `g_sync_lock` 保护的 `async_waiters` 链表。每个 waiter
-  仅保存 `wake_w`、`signaled`、`linked` 和 owner entry 指针，按需 malloc；
-- `mutex_lock` 在 async 上下文先 trylock，失败后挂入 waiter 链表并等待所属 VM
-  `wake_r`；`mutex_unlock` 解锁后向所有 async waiter 的 VM 写唤醒字节，waiter 醒来
-  重新 trylock；`mutex_lock_async` 是同一 builtin 的显式别名；
-- `cond_wait` 注册 cond waiter 后释放 mutex，等待 `signaled`/`wake_r`；`cond_signal`
-  弹出一个 async waiter（无 async waiter 时调用 `pthread_cond_signal`），
-  `cond_broadcast` 弹出全部 async waiter 并同时调用 `pthread_cond_broadcast` 唤醒
-  OS waiter；wake 后调用同一 async-aware mutex lock 重新获取、随后由用户代码 unlock；
-- 取消等待中的 mutex waiter 会从链表摘除；取消 cond_wait 时 mutex 已释放且不会自动
-  重新持有；若仍有 async waiter，`mutex_free`/`cond_free` 报错拒绝销毁以防止 UAF。
+- `SyncEntry` adds an `async_waiters` list protected by global `g_sync_lock`.
+  Each waiter stores only `wake_w`, `signaled`, `linked` and owner entry pointer,
+  allocated on demand;
+- In async context, `mutex_lock` first trylocks; on failure it links a waiter and
+  waits on its VM `wake_r`. `mutex_unlock` unlocks then writes wake bytes to all
+  async waiters' VMs; woken waiters retry trylock; `mutex_lock_async` is an
+  explicit alias of the same builtin;
+- `cond_wait` registers a cond waiter, releases the mutex, waits for
+  `signaled`/`wake_r`; `cond_signal` pops one async waiter (calls
+  `pthread_cond_signal` if none), `cond_broadcast` pops all async waiters and
+  also calls `pthread_cond_broadcast` for OS waiters; after wake it reacquires
+  through the same async-aware mutex lock, then user code unlocks;
+- Cancelling a waiting mutex waiter unlinks it; cancelling `cond_wait` leaves the
+  mutex already released and does not reacquire it; `mutex_free`/`cond_free`
+  refuse destruction while async waiters remain to prevent UAF.
 
-`pthread_vm_destroy` 先 join 清理所有 entry，再关闭 wake pipe；fork 后
-`pthread_vm_after_fork` 关闭继承的 wake fd 并释放 `PthreadVmState`。
+`pthread_vm_destroy` first joins/cleans all entries then closes wake pipes;
+after fork, `pthread_vm_after_fork` closes inherited wake fds and frees
+`PthreadVmState`.
 
-### Fiber 对象、切换与内存成本
+### Fiber Object, Switching and Memory Cost
 
-`TjFiber` 保存 `ucontext_t`（`src/context.c`）、原生 C 栈、4 B 独立值栈、调用深度、
-异常 handler 栈、start fid/env/argc、`result/yielded/sent`、状态/调用者链和上述异步字段。
-`vm_switch_to()` 保存/恢复 VM 的 `stack/sp/cur_fn/depth/jit_depth/exc_handlers/
-exc_depth/thrown_value/err_jmp/force_direct_call`，因此解释器递归帧和 JIT native 帧都能
-在挂起后恢复。
+`TjFiber` stores `ucontext_t` (`src/context.c`), a native C stack, a 4 B
+independent value stack, call depth, exception handler stack, start fid/env/argc,
+`result/yielded/sent`, state/caller chain and the async fields above.
+`vm_switch_to()` saves/restores VM `stack/sp/cur_fn/depth/jit_depth/
+exc_handlers/exc_depth/thrown_value/err_jmp/force_direct_call`, so interpreter
+frames and JIT native frames can resume after suspension.
 
-内存成本：
+Memory cost:
 
-- 每个活跃/挂起 fiber 固定 **64 KiB 原生 C 栈**（`TJ_FIBER_CSTACK_BYTES`）；
-  这是 stackful fiber 支持任意深度挂起/恢复的成本，也是大量并发 async 任务的主要内存
-  来源；
-- 值栈初始至少 32 个 4 B 槽（128 B），按约 1.33 倍按需增长；
-- `HJ_FIBER` 句柄固定 2 cell（header + fiber index）= 8 B，存在紧凑堆；
-- `TjFiber` C 结构、可选异常 handler 数组、`wait_targets` 是宿主堆分配；
-- 多 fd 等待才分配 `wait_evlist`（单 fd 的 socket/timer 快路径不分配）；每个活跃
-  `AsyncCapture` 状态机及其 stdout/stderr/input 缓冲是临时宿主堆分配，结束时释放；
-- pthread/async sync 使用 per-VM 一组 2 个 wake fd（仅首次使用时创建），不创建
-  per-waiter 线程或 per-thread 通知 fd；waiter 链表节点只在等待期间存在；
-- 任务完成返回时立即释放 C 栈、`ucontext`、值栈和异常数组，仅保留结果、错误状态等
-  元数据供句柄查询；GC 回收不可达 `TjFiber` 后清空槽位并清理其他 fiber 指向它的
-  `parent_index`；
-- 未使用 async 时 ready ring/backend/fd 表/事件缓冲全部为 NULL，几乎没有常驻额外内存；
-- `--stats` / `--json` 的 `fibers` 字段统计存活 fiber 数、原生 C 栈和独立值栈字节数并
-  计入 tracked allocation 总计。
+- Each active/suspended fiber has a fixed **64 KiB native C stack**
+  (`TJ_FIBER_CSTACK_BYTES`); this is the cost of stackful fiber suspend/resume at
+  arbitrary depth and the main memory source for many concurrent async tasks;
+- Value stack starts with at least 32 4 B slots (128 B), grows ~1.33x on demand;
+- `HJ_FIBER` handle is fixed 2 cells (header + fiber index) = 8 B in the packed
+  heap;
+- `TjFiber` C struct, optional exception-handler array and `wait_targets` are
+  host-heap allocations;
+- `wait_evlist` is allocated only for multi-fd waits (single-fd socket/timer fast
+  path allocates nothing); each active `AsyncCapture` state machine and its
+  stdout/stderr/input buffers are temporary host-heap allocations freed on end;
+- pthread/async sync uses one per-VM pair of wake fds (created only on first
+  use), with no per-waiter threads or per-thread notification fds; waiter list
+  nodes exist only while waiting;
+- On task completion, C stack, `ucontext`, value stack and exception arrays are
+  freed immediately, keeping only result/error metadata for handles; after GC
+  reclaims an unreachable `TjFiber`, slots are cleared and `parent_index` links
+  from other fibers are cleaned;
+- With async unused, ready ring/backend/fd table/event buffer are all NULL, with
+  almost zero extra resident memory;
+- `--stats` / `--json` `fibers` fields count live fibers, native C stacks and
+  independent value-stack bytes, included in tracked allocation totals.
 
-### GC 与异常
+### GC and Exceptions
 
-- `gc_mark_roots()` 标记当前 fiber、ready queue 中的所有 fiber、所有处于
-  `WAIT_TASK/WAIT_TIMER/WAIT_FD` 的 fiber、`wait_targets` 目标、caller 链以及堆中可达
-  `HJ_FIBER` 句柄对应的 fiber；
-- `gc_mark_fiber()` 标记独立值栈、`start_env`、`result`、`yielded`、`sent`、
-  `thrown_value`、`error_value`、`uncaught_value` 及 caller；
-- 年轻代 minor GC 和 full compaction 都会搬迁上述字段与所有活跃 fiber 的值栈槽；
-- `raw_ptr<T>` / `raw_slice<T>` wrapper 也在 GC 堆中并被正常搬迁/更新引用，但 GC
-  不扫描其 64-bit 地址字段；`raw_alloc` 分配的底层内存在 GC 堆外，不随 fiber GC
-  释放。多个 fiber 共享同一 VM 地址空间时，一个 fiber 调用 `raw_free_memory` 后另一个
-  fiber 再访问同一裸地址就是悬空访问；需要跨 `await`/`yield` 存活的手动内存应由
-  调用者协调生命周期，不能依赖 GC 保活；
-- 每个 fiber 有独立 `jmp_buf err_jmp` 和异常 handler 栈；`throw` 使用当前 fiber 的 handler
-  栈，未捕获时由 `fiber_entry` 捕获并保存为任务失败，而不是终止整个 VM；
-- 运行时错误在 async task 内同样被 `fiber_entry` 捕获成任务错误；`await` 可将其文本作为
-  可捕获异常重新抛出；
-- 主 fiber 与 VM 共享 `exc_handlers`，清理时只释放非 main fiber 自己的 handler 数组，
-  避免 double free。
+- `gc_mark_roots()` marks the current fiber, all fibers in the ready queue, all
+  fibers in `WAIT_TASK/WAIT_TIMER/WAIT_FD`, `wait_targets` targets, the caller
+  chain, and fibers reachable through `HJ_FIBER` handles in the heap;
+- `gc_mark_fiber()` marks independent value stack, `start_env`, `result`,
+  `yielded`, `sent`, `thrown_value`, `error_value`, `uncaught_value` and caller;
+- Both young-gen minor GC and full compaction relocate the above fields and all
+  active fiber value-stack slots;
+- `raw_ptr<T>` / `raw_slice<T>` wrappers also live in the GC heap and relocate/
+  update references normally, but GC does not scan their 64-bit address fields;
+  `raw_alloc` underlying memory is outside the GC heap and is not freed by fiber
+  GC. When multiple fibers share one VM address space, freeing via
+  `raw_free_memory` in one fiber and then accessing the bare address in another
+  is a dangling access; manually managed memory that must survive across
+  `await`/`yield` needs caller-coordinated lifetime, not GC keep-alive;
+- Each fiber has an independent `jmp_buf err_jmp` and exception-handler stack;
+  `throw` uses the current fiber's stack; uncaught throws are caught by
+  `fiber_entry` and stored as task failure instead of terminating the VM;
+- Runtime errors inside async tasks are likewise caught by `fiber_entry` as task
+  errors; `await` can rethrow their text as a catchable exception;
+- Main fiber shares `exc_handlers` with the VM; cleanup frees only non-main
+  fiber's own handler array, preventing double free.
 
-### 嵌套 async 语义
+### Nested Async Semantics
 
-`fiber_entry` 只对“入口函数本身”使用一次性 direct-call 标记，消费后立即清零。因此
-async/coroutine/thread 函数体内调用其他 async 函数会正常创建并调度子任务，而不是把
-子函数同步跑在父 fiber 栈上。递归 async 调用、闭包捕获的 async lambda、async method
-和 module 内 async 函数都遵循这一规则。
+`fiber_entry` uses a one-shot direct-call flag only for the **entry function
+itself**, cleared immediately after consumption. Therefore calling other async
+functions inside an async/coroutine/thread body normally creates and schedules
+child tasks rather than running the child synchronously on the parent fiber
+stack. Recursive async calls, closure-captured async lambdas, async methods and
+module async functions all follow this rule.
 
-### JIT 边界
+### JIT Boundary
 
-`async` / `coroutine` / 含 `yield` 的 `thread` 函数设置 `F_COROUTINE | F_JIT_DISABLED`，
-在解释器中执行；闭包、默认参数、可变参数、模块全局、异常等按既有规则禁用 JIT 或翻译
-失败回退解释器。普通函数在 fiber 内仍可由 JIT 编译执行：切换 fiber 只替换
-`vm->stack`/`sp` 等 VM 状态，JIT 值仍是 4 B 槽，GC 搬迁后的 `stack` 指针重新装载。
-JIT 直接调用路径显式排除 `F_COROUTINE` 目标，回退 `tj_rt_call` 以正确创建任务。
+`async` / `coroutine` / `yield`-containing `thread` functions set
+`F_COROUTINE | F_JIT_DISABLED` and execute in the interpreter; closures, default
+parameters, variadics, module globals, exceptions etc. disable JIT or fall back
+to the interpreter per existing rules. Ordinary functions called inside a fiber
+can still be JIT-compiled/executed: switching fibers only replaces VM state such
+as `vm->stack`/`sp`, JIT values remain 4 B slots, and the `stack` pointer is
+reloaded after GC relocation. The JIT direct-call path explicitly excludes
+`F_COROUTINE` targets, falling back to `tj_rt_call` to create tasks correctly.
 
-## Child process 与管道
+## Child Processes and Pipes
 
-| 调用 | 行为 |
+| Call | Behavior |
 | --- | --- |
-| `proc_spawn(cmd)` | `/bin/sh -c cmd` 启动子进程，返回 pid；失败 `-1` |
-| `proc_wait(pid)` | 等待并返回退出码（信号终止为 `128+signal`）；async task 内用 Linux `pidfd_open` / macOS `EVFILT_PROC` 等待退出，旧内核才退回合作式 timer 轮询 |
-| `proc_try_wait(pid)` | 非阻塞检查：运行中 `nil`，退出返回退出码 |
-| `proc_kill(pid, sig)` | 发送信号，成功 `0`，失败 `-1` |
-| `proc_start` / `proc_wait_handle` | `proc_start` 返回 handle map（stdin 大输入在 async 内也异步写入）；`proc_wait_handle` 在 async 内用多 fd + 退出事件状态机，非 async 保持同步捕获 |
-| `fd_read` / `fd_write` / `fd_close` | 通用 fd IO；async task 内支持 fd 就绪等待并恢复 flags |
+| `proc_spawn(cmd)` | starts `/bin/sh -c cmd`, returns pid; `-1` on failure |
+| `proc_wait(pid)` | waits and returns exit code (signal termination is `128+signal`); async tasks wait via Linux `pidfd_open` / macOS `EVFILT_PROC`, falling back to cooperative timer polling only on old kernels |
+| `proc_try_wait(pid)` | non-blocking check: `nil` while running, exit code when exited |
+| `proc_kill(pid, sig)` | sends signal; `0` success, `-1` failure |
+| `proc_start` / `proc_wait_handle` | `proc_start` returns a handle map (large stdin writes are async inside async); `proc_wait_handle` uses multi-fd + exit-event state machine in async, stays synchronous capture outside async |
+| `fd_read` / `fd_write` / `fd_close` | generic fd IO; async tasks support fd-readiness waits and restore flags |
 
-边界：仅 POSIX；shell 命令由使用者负责转义；未捕获的进程需 `proc_wait/proc_try_wait`
-或 handle 回收以防 zombie；async 捕获任务取消会 SIGKILL 并回收 child，普通
-`proc_wait(pid)` 取消只停止等待、不主动杀子进程。
+Boundaries: POSIX only; users are responsible for shell escaping; unreaped
+processes need `proc_wait/proc_try_wait` or handle reclamation to avoid zombies;
+cancelling an async capture task sends SIGKILL and reaps the child, while
+cancelling an ordinary `proc_wait(pid)` only stops waiting and does not kill the
+child.
 
-## 已知限制
+## Known Limitations
 
-- 无抢占式调度：一个 fiber 只有在 `yield`/`await`/`resume`/timer/fd wait 等显式挂起点
-  才让出 CPU；CPU 死循环不会自动切到其他 fiber，也不利用多核；
-- 每个 fiber 的 C 栈固定 64 KiB，极深递归可能耗尽栈；没有自动增长/guard page 栈；
-  大量同时挂起的 async 任务会按 64 KiB/任务占用原生栈内存；
-- `await_all` / `await_any` 不自动取消其余任务；`await_timeout`/`task_cancel` 会级联取消
-  目标链与子任务；
-- 用 `await` 等待内部包含 `yield` 的 coroutine 时会自动继续恢复并忽略中间 yield 值；
-  需要逐步 send 值时使用 `coroutine` + `resume/send`；
-- `async fn` 返回另一个 task 句柄时不会自动 Promise-assimilation 展平；需要显式
-  `return await other()` 或对结果再次 `await`；
-- DNS、文件系统 API、`fork`/`exec`、pthread/worker VM 创建与深拷贝，以及非 async
-  上下文中的阻塞 API 仍会阻塞调用线程；
-- async 任务取消 `cond_wait` 时 mutex 已被释放且不会自动重新持有；取消等待中的
-  pthread 只解除等待，不会杀死正在运行的 OS worker；
-- async `mutex_lock`/`cond_wait`/pthread/子进程等待依赖外部线程或子进程写入唤醒
-  事件，因此没有 unlock/signal/退出时不会被 `async deadlock` 检测为死锁；
-- 没有独立 `setTimeout` 回调或外部 fd 事件循环注册 API（仅有 `sleep_async` 和现有
-  socket/fd 等待）；
-- 真实 pthread 使用隔离 VM/堆而非共享堆；普通变量、闭包环境、模块全局/import 状态不会
-  跨线程自动共享，worker 需通过参数或同步句柄获取所需状态；
-- raw memory 不受 GC 管理，跨线程/跨 fiber 共享时没有借用检查或自动释放；`raw_ptr`
-  索引无 bounds check，`raw_slice` 只检查声明长度，重复释放/悬空指针/错误长度由调用者
-  负责；
-- `parallel for/foreach` 仍按顺序执行并保留 hint；含 `yield` 的 `thread` 仍是协作式
-  fiber，不能利用多核；
-- GC 回收不可达 fiber 的资源；已结束但仍被句柄引用的 fiber 只保留结果/错误元数据
-  （C 栈和值栈已在完成返回时释放）。
+- No preemptive scheduling: a fiber yields CPU only at explicit suspension points
+  (`yield`/`await`/`resume`/timer/fd wait). A CPU-bound infinite loop does not
+  switch to other fibers and cannot exploit multiple cores.
+- Each fiber's C stack is fixed at 64 KiB; very deep recursion can exhaust it;
+  no auto-growing/guard-page stacks. Many simultaneously suspended async tasks
+  use 64 KiB native stack each.
+- `await_all` / `await_any` do not auto-cancel remaining tasks;
+  `await_timeout`/`task_cancel` cascade-cancel target chains and child tasks.
+- Awaiting a coroutine containing `yield` auto-resumes it and ignores
+  intermediate yielded values; use `coroutine` + `resume/send` for step-by-step
+  values.
+- An `async fn` returning another task handle does not auto-flatten via Promise
+  assimilation; explicitly `return await other()` or await the result again.
+- DNS, filesystem APIs, `fork`/`exec`, pthread/worker VM creation and deep copy,
+  and blocking APIs outside async still block the calling thread.
+- Cancelling `cond_wait` in async leaves the mutex already released and does not
+  reacquire it; cancelling a pthread wait only stops waiting, not the running OS
+  worker.
+- Async `mutex_lock`/`cond_wait`/pthread/child-process waits rely on external
+  threads/processes writing wakeup events; without unlock/signal/exit they will
+  not be detected as deadlock by `async deadlock`.
+- No standalone `setTimeout` callback or external fd event-loop registration API
+  (only `sleep_async` and existing socket/fd waits).
+- Real pthreads use isolated VM/heaps, not a shared heap; ordinary variables,
+  closure environments, module globals/import state are not automatically shared
+  across threads; workers get needed state via arguments or sync handles.
+- Raw memory is not GC-managed; sharing across threads/fibers has no borrow
+  checking or auto-free; `raw_ptr` indexing has no bounds check, `raw_slice`
+  checks only declared length; double free/dangling pointers/wrong length are
+  caller responsibilities.
+- `parallel for/foreach` still execute in order and keep a hint; `thread`
+  containing `yield` remains a cooperative fiber and cannot use multiple cores.
+- GC reclaims unreachable fiber resources; a finished fiber still referenced by
+  a handle keeps only result/error metadata (C stack and value stack were freed
+  on completion).

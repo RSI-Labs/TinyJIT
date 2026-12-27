@@ -53,29 +53,11 @@ make
 ./tj examples/hello.tj
 ./tj examples/fib.tj
 make test
-make bench
-make binarytrees
-make http-server
-make merkletrees
-make matrix
-make nbody
-make json-serde
-make lru
-make knucleotide
-make kmp                         # KMP package + 100-job shared cache benchmark
-make kmp500                      # 500 named KMP functions per package benchmark
-make kmp5000                     # 5000 named KMP functions per package benchmark
-make kmp5000-recompile           # 30 different scripts/inputs recompiled per compiled language
-make kmp5000-flow                # whole-flow: 30 clients x same KMP function (different inputs)
 make ipc-cli                     # build only the tiny IPC client tinyjit-ipc-cli
 ```
 
 Building and running `tj` needs only a C11 compiler. The statistical validation
-scripts used by `make test` / `make bench` / `make binarytrees` / `make http-server`
-/ `make merkletrees` / `make matrix` / `make nbody` / `make json-serde` / `make lru`
-/ `make knucleotide` / `make kmp` / `make kmp500` / `make kmp5000` /
-`make kmp5000-recompile` / `make kmp5000-flow` additionally use Python 3 (standard
-library only).
+scripts used by `make test` additionally use Python 3 (standard library only).
 
 `tj` supports:
 
@@ -111,7 +93,7 @@ tj [options] -                 # read source from stdin
 Examples:
 
 ```sh
-./tj --stats --gc-end bench/layout.tj
+./tj --stats --gc-end examples/hello.tj
 ./tj --json --jit-threshold 4 tests/cases/06_osr_loop.tj >/dev/null
 ./tj --no-jit examples/fib.tj
 ```
@@ -153,7 +135,7 @@ cross-language implementation guide are in
 [docs/ZYGOTE_IPC.md](docs/ZYGOTE_IPC.md). Runnable examples are provided in
 `examples/zygote_client.py`, `examples/agent_supervisor.py` (AI agent supervisor
 start/cleanup example) and `examples/zygote_app.tj`; the `tinyjit-ipc-cli` startup
-comparison is in [bench/IPC_CLI.md](bench/IPC_CLI.md).
+path is described above.
 
 Conventions and constraints:
 
@@ -211,8 +193,7 @@ expansion and repeated compilation:
 
 The cold compile path also tightens memory: `Expr` AST nodes 56 -> 32 B, `Stmt`
 48 -> 40 B; the daemon's one-shot compile child disables the Phase 1 source/expanded
-cache. The peak RSS of `--check` on the 5000-function KMP package dropped from
-about 76.5 MiB to about 53.7 MiB. Optional precompile/persistent cache:
+cache. Optional precompile/persistent cache:
 
 ```sh
 ./tj --compile-artifact pkg.tjma app.tj   # offline precompile
@@ -398,10 +379,6 @@ Behavior:
   native fast paths for `GETIDX`/`SETIDX` on ordinary arrays and
   `byte_array`/`u8_array` (tag/kind/bounds guard + direct load/store); other widths
   and error paths fall back to runtime helpers.
-
-Memory comparison: on `nsieve` input `12`, `byte_array(40,960,000)` holds about
-39.06 MiB of data, reducing TinyJIT peak RSS from 158.0 MB with a general array to
-40.8 MB; full comparison in [bench/NSIEVE.md](bench/NSIEVE.md).
 
 ### Raw Memory: `raw_ptr<T>` / `raw_slice<T>`
 
@@ -1162,222 +1139,14 @@ minimizes that cost via lazy cold-code mapping, OSR threshold and inter-function
 page sharing. If memory matters more than speed, `--no-jit` disables all code
 pages.
 
-### 5. Measured Memory
-
-`bench/layout.tj` creates a 100-integer array, a 30-field object and 10 strings of
-20 bytes:
-
-```text
-array : 4 + 100 * 4                    = 404 B
-object: 4 + 30 * 6                     = 184 B
-strings: 10 * (4 + 20)                 = 240 B
-heap payload total                     = 828 B
-```
-
-Measured (`./tj --stats bench/layout.tj`): heap used **828 B** (207 cells), heap
-capacity 964 B, value-stack peak 404 B, JIT mapping **0 B** (no hot code).
-
-One `make bench` run on Apple Silicon (process-level timing varies with machine/
-load):
-
-```text
-workload              interp ms    jit ms  speedup  jit code  pages  stack peak  heap cap   GCs
-fib(28) recursive          40.6      10.1    4.01x      944B      1        796B        0B     0
-3M-iteration loop         121.7      44.2    2.75x      928B      1         32B        0B     0
-30k alloc/churn            10.4       8.5    1.23x     2520B      1         72B      256B  7499
-
-cold 10-iteration loop : 0 B mapped, 0 B native code
-hot 3M-iteration loop  : 16,384 B mapped, 928 B native code
-churn after --gc-end   : 120,001 allocations, 7,500 GCs, live 8 B, capacity 256 B,
-                         GC aux peak 384 B, value stack peak 72 B
-```
-
-JIT mappings are counted in 16 KiB pages; in churn, 120,001 allocations leave only
-8 B live with heap capacity 256 B, at the cost of many GCs (still on the order of
-10 ms total on this machine). Benchmark numbers vary with machine/system; rerun
-with `make bench`.
+### 5. Memory Layout Comparison
 
 Compared with a naive dynamic-language layout of 16-byte tagged values + 8-byte
 heap slots/fields, the same data differs by about 4-5x in value/field slots alone
-(array 404 B vs ~1.6 KB, object 184 B vs ~1 KB above); no specific baseline
-implementation is assumed — this is a byte-layout calculation only.
+(a 100-int array uses 404 B vs ~1.6 KB, a 30-field object uses 184 B vs ~1 KB);
+no specific baseline implementation is assumed — this is a byte-layout
+calculation only.
 
-### 6. Programming Language Benchmarks — binarytrees and Other Benchmarks
-
-BinaryTrees is implemented and run under the Programming Language Benchmarks
-`bench.yaml` protocol (inputs 15 and 18). Apple M1 Pro local object/GC results:
-
-| Input | TinyJIT interpreter | TinyJIT JIT | JIT speedup | JIT peak RSS | Heap peak | GC count | GC aux peak |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 15 | 0.65 s | 0.20 s | 3.25x | 5.4 MB | 2.87 MB | 81 | 384 B |
-| 18 | 6.99 s | 2.16 s | 3.24x | 29.5 MB | 21.79 MB | 115 | 384 B |
-
-Comparison with existing implementations from the benchmark repository on the
-same machine:
-
-- Input 15: Bun 0.06 s, Java 0.09 s, Rust 0.16 s, Go 0.16 s, CPython 0.54 s,
-  Lua 0.71 s, Ruby 0.73 s, TinyJIT 0.20 s.
-- Input 18: Java 0.39 s, Bun 0.55 s, C# 1.13 s, Go 1.65 s, Rust 1.79 s,
-  TinyJIT 2.16 s, Zig 2.22 s, Swift 2.51 s, CPython 5.96 s, Ruby 7.15 s,
-  Lua 7.93 s.
-- Memory: TinyJIT input 18 is 29.5 MB, above only Rust 17.7 MB, below Zig
-  33.5 MB, Swift 37.7 MB, Go 43.1 MB, CPython 47.5 MB, .NET 111 MB, Bun 147 MB,
-  Deno 373 MB, Node 415 MB, Java 1141 MB.
-- vs QuickJS 2026-06-04: TinyJIT input 15 is 0.20 s / 5.4 MB vs QuickJS
-  0.69 s / 27.1 MB; input 18 TinyJIT 2.16 s / 29.5 MB vs QuickJS 7.49 s / 230.5 MB
-  (~3.45x faster, ~5.0-7.8x less memory).
-- vs Bun 1.1 AOT (`bun build --compile --minify`): input 15 0.05 s / 68.0 MB,
-  input 18 0.56 s / 144.7 MB; almost no speed gain over running Bun source, and
-  the ~52 MB artifact is still a standalone executable embedding Bun/JSC rather
-  than statically compiling JS to independent machine code. TinyJIT is ~3.8x
-  slower but uses 4.7-11.9x less peak RSS.
-
-Full local comparison tables, the website's 2025-08-01 AMD EPYC data (inputs
-15/18) and bottleneck analysis are in [bench/BINARYTREES.md](bench/BINARYTREES.md).
-Rerun the TinyJIT part with `make binarytrees`.
-
-On the same machine, using a `raw_ptr`/`raw_slice` arena + this round's raw JIT
-specialization, binarytrees reaches input 15 **150 ms / 3.30 MiB** and input 18
-**1570 ms / 10.39 MiB**; same-machine comparisons: C++ 180 ms / 3.36 MiB and
-1910 ms / 17.45 MiB, Rust 170 ms / 3.62 MiB and 1750 ms / 17.69 MiB, Bun 60 ms /
-67.22 MiB and 570 ms / 151.66 MiB, Node 90 ms / 69.77 MiB and 650 ms / 437.31 MiB,
-QuickJS 700 ms / 27.09 MiB and 7860 ms / 230.52 MiB. The raw version is ~1.53x /
-1.57x faster than the GC-object version with 38% / 57% lower peak RSS; it is
-1.20x / 1.22x faster than C++ and 1.13x / 1.12x faster than Rust while using ~40%
-less memory at input 18, though 1.67-2.75x slower than optimized-JIT Bun/Node
-with 14.6-42.1x less memory.
-
-See [bench/DKVILO_COMPARE.md](bench/DKVILO_COMPARE.md) for the build check,
-differences and common-loop microbenchmark against the similarly named low-level
-ARM64 JIT assembler library `dkvilo/tinyjit`.
-
-The `http-server` benchmark is implemented with kqueue/epoll + non-blocking
-sockets + a language-level concurrent state machine: input 500 is about
-0.02 s / 1.8 MB and input 3000 about 0.10-0.13 s / 1.9 MB; local input 3000
-comparison: Rust axum/hyper 0.08 s / 79.3 MB, C++ Boost.Beast 0.23 s / 10.2 MB.
-Protocol, reference implementations and internals: [bench/HTTP_SERVER.md](bench/HTTP_SERVER.md).
-
-`merkletrees`: input 15 **0.64 s / 7.7 MB**, input 17 **2.92 s / 30.9 MB**
-(JIT ~2.0-2.1x over interpreter). Local input 17 comparison: Rust 0.95 s /
-27.0 MB, C++ 0.96 s / 30.9 MB, Java 0.34 s / 926.7 MB, Bun 0.35 s / 113.7 MB,
-Python 26.64 s / 116.7 MB; full data and bottleneck analysis in
-[bench/MERKLETREES.md](bench/MERKLETREES.md).
-
-Self-contained matrix add/multiply benchmark (N=512, flat int32 matrices, 134M
-multiply-adds): TinyJIT JIT **1.85 s / 7.9 MB**, interpreter 8.98 s; same-machine
-C++ 0.09 s / 5.6 MB, Rust 0.09 s / 5.7 MB, Go 0.14 s / 8.8 MB, Java 0.14 s /
-44.4 MB, C# 0.17 s / 43.7 MB, Bun 0.24 s / 38.8 MB, Node 0.27 s / 50.9 MB,
-Python 23.39 s / 32.7 MB. Sources, stats and reproduction:
-[bench/MATRIX.md](bench/MATRIX.md).
-
-`json-serde`: `sample 5000` **40 ms / 9.4 MB**, `canada 15` **660 ms / 77.6 MB**.
-Local `canada 15`: Bun 0.33 s / 202 MB, Rust 0.37 s / 607 MB, Node 0.45 s /
-326 MB, Go 0.52 s / 112 MB, Deno 0.98 s / 503 MB, Python 1.25 s / 249 MB,
-Ruby 1.48 s / 166 MB; TinyJIT has the lowest peak RSS on both inputs. The
-implementation includes compact JSON objects/arrays, ECMAScript-compatible float
-serialization, a bounded float-format cache, and large-heap `PROT_NONE` virtual
-reservation + page-wise commit (avoiding double peak RSS from growth copies).
-Full protocol, comparison and reproduction: [bench/JSON_SERDE.md](bench/JSON_SERDE.md).
-
-`lru`: `100 500000` **0.20 s / 1.69 MB**, `1000 1000000` **0.40 s / 1.72 MB**,
-`1000 3000000` **1.17 s / 1.70 MB**. Local 3M input: Rust 0.15 s / 1.72 MB,
-C++ 0.31 s / 1.52 MB, Node 1.60 s / 59.5 MB, QuickJS 1.94 s / 2.23 MB, Python
-1.96 s / 17.5 MB, Bun 7.39 s / 125 MB. The implementation uses direct-index
-arrays + a doubly linked list for O(1) LRU, plus repeatable `--arg` and
-multi-argument `arg(i)`; full protocol, stats and reproduction:
-[bench/LRU.md](bench/LRU.md).
-
-`knucleotide`: `250000_in` **0.17 s / 6.53 MB**, `2500000_in` **1.69 s / 50.19 MB**.
-Local 2.5M input: Rust 0.20 s / 24.4 MB, C++ 0.28 s / 25.4 MB, Bun 0.93 s /
-75.0 MB, Node 1.14 s / 167.5 MB, Python 1.37 s / 53.2 MB, QuickJS 2.54 s /
-120.3 MB. Uses new `str_count`/`str_replace` general string builtins, with
-sorting, percentage formatting and output in TinyJIT; full results:
-[bench/KNUCLEOTIDE.md](bench/KNUCLEOTIDE.md).
-
-`kmp` package + shared-cache benchmark: `stdlib/std/kmp.tj` provides O(n+m) KMP
-prefix/search/count APIs (`byte_array` + `int_array` avoids per-character heap
-allocation). 100 concurrent TinyJIT KMP script jobs share a 4,768 B compiled
-artifact through one `--cache-daemon` (miss=1, compiles=1, hit=99), compared with
-100 concurrent C/Rust/Go/Python/Bun/Node.js/Lua/LuaJIT CLI processes: TinyJIT
-shared cache total CPU 7.91 s, sum RSS 281.3 MB, max RSS 2.86 MB; C total CPU
-1.26 s, sum RSS 159.6 MB, max RSS 1.61 MB; TinyJIT vs standalone reduces sum RSS
-by ~7.6% and max RSS by ~8.3%. Full protocol, per-language results and
-shared-page accounting: [bench/KMP.md](bench/KMP.md).
-
-`kmp500` package benchmark: every language package contains 500 uniquely named
-self-contained KMP functions (`kmp_000..kmp_499`); 100 concurrent runtimes each
-load the full package and cover all 500 functions; TinyJIT shares one 369 KB
-artifact through `--cache-daemon` with 99 cache hits, and each worker JITs only
-the 5 functions actually called (`jit_funcs=6/503`). Results: TinyJIT shared
-cache+JIT total CPU **4.48 s**, sum RSS **325.1 MB**, client median RSS
-**3.16 MB**; vs standalone TinyJIT CPU **-29.7%**, sum RSS **-70.2%**, median RSS
-**-70.8%**; vs 100 C CLIs: CPU 5.85x, sum RSS 2.16x. Full protocol, package sizes
-and all languages: [bench/KMP500.md](bench/KMP500.md).
-
-`kmp5000` package benchmark: every language package contains 5000 uniquely named
-KMP functions (`kmp_000..kmp_4999`); **30 concurrent runtimes** each load the full
-package, and exact partition has each runtime execute 166/167 functions in order,
-total **5000/5000 functions executed once**; **LuaJIT uses no precompiled
-bytecode** (Python `.pyc`/Lua `luac` also uniformly disabled; interpreted
-languages load from source at runtime); **C/Rust/Go include compile time and
-compiler peak RSS in Total** (C compile 14.545 s / 742.33 MB, Rust 41.507 s /
-1281.41 MB, Go 2.716 s / 355.56 MB). Results (Total CPU / Total memory): LuaJIT
-2.113 s / 258.28 MB, TinyJIT shared cache+JIT **2.934 s / 372.11 MB**, Lua 5.4
-2.982 s / 290.80 MB, Bun 4.969 s / 1473.59 MB, Node.js 5.262 s / 2017.82 MB,
-Go 6.921 s / 466.88 MB, TinyJIT standalone 13.611 s / 2520.00 MB, C 14.594 s /
-785.55 MB, Python 33.185 s / 9840.03 MB, Rust 41.232 s / 1356.34 MB. TinyJIT
-shared cache vs standalone: CPU **-78.4%**, 30-run sum RSS **-85.2%**, client
-median RSS **-88.4%**. Full results and analysis: [bench/KMP5000.md](bench/KMP5000.md).
-
-`kmp5000-recompile` (C/Rust/Go, different script+input each time): 30 jobs each
-generate distinct worker source and recompile, 8-way parallel compile, then 30
-different binaries run concurrently (covering 5000/5000 functions). Results:
-C compile 65.602 s wall / 475.769 s CPU / 22,046 MB RSS sum, 30-run 0.145 s CPU /
-42.86 MB sum RSS, total CPU 475.914 s / total mem 22,088.91 MB; Rust compile
-203.763 s wall / 1,399.831 s CPU / 31,864.53 MB sum RSS, 30-run 0.239 s CPU /
-74.09 MB, total CPU 1,400.070 s / total mem 31,938.62 MB; Go compile 27.204 s
-wall / 227.195 s CPU / 10,989.66 MB sum RSS, 30-run 0.261 s CPU / 113.17 MB,
-total CPU 227.456 s / total mem 11,102.83 MB.
-See [bench/KMP5000.md](bench/KMP5000.md) Section 6.
-
-The final consolidated table across all languages merging compile time/memory with
-30 concurrent runs (Total wall / Total CPU / Total memory ranking) is in
-[bench/KMP5000.md](bench/KMP5000.md) Section 7.
-
-`kmp5000-flow` whole-flow benchmark: each package contains 5000 uniquely named KMP
-functions; 30 clients use different input/length/pattern parameters but **all call
-the same `kmp_000`** (166/167 calls each, 5000 calls total, full package loaded);
-C/Rust/Go build the package library first then run 30 parallel task compile/link +
-run pipelines; Python/Lua/LuaJIT/JS load the full source package; TinyJIT shares a
-3,511,280 B artifact through the shared cache and enables Scheme C shared JIT
-native-code cache + shared STPK stub pack. Latest Phase A/B results: TinyJIT
-shared cache **flow wall 0.338 s, CPU_tot 0.955 s, peakMem 97.9 MB, avgConcM
-62.8 MB, totMem 123.4 MB, avg/task 4.11 MB**, vs standalone CPU -87.4%, wall
--64.7%, totMem -93.3%; `jit_hits=87, jit_misses=4, jit_puts=4, jit_entries=4,
-jit_bytes=50,504` (no eviction). Same-machine LuaJIT reference CPU 1.420 s /
-peakMem 138.6 MB / totMem 223.2 MB / wall 0.221 s; this round shared-mode CPU is
-already below LuaJIT, memory lower by ~29% / ~45%, wall still affected by cold
-compile. Also tested TinyJIT `--raw-kmp`: shared wall 0.308 s, CPU 1.012 s,
-peakMem 100.4 MB, totMem 125.5 MB, JIT cache `hits=87/misses=4/bytes=43,208`.
-Full results and Scheme C analysis: [bench/KMP5000_FLOW.md](bench/KMP5000_FLOW.md).
-
-A unified summary of all benchmarks (BinaryTrees / NSieve / Mandelbrot /
-MerkleTrees / Matrix / JSON SerDe / LRU / K-Nucleotide / HTTP Server / NBody /
-KMP family / Startup & Zygote IPC / dkvilo comparison), methodology and the
-latest KMP-5000 whole-flow run (including Zig and the C/Zig/Go/Rust
-compile-vs-run split) are in [bench/BENCHMARK_SUMMARY_ALL.md](bench/BENCHMARK_SUMMARY_ALL.md);
-the latest raw data index is [bench/results/README.md](bench/results/README.md).
-For a direct one-by-one comparison of TinyJIT against 9 languages on **CPU and
-total memory** (KMP-5000 whole-flow: TinyJIT total CPU #1, total process memory
-#1), see [bench/TINYJIT_ADVANTAGE.md](bench/TINYJIT_ADVANTAGE.md) and
-[bench/TINYJIT_ADVANTAGE.png](bench/TINYJIT_ADVANTAGE.png); the
-C/Zig/Rust/Go **run-only vs compile+run** CPU/memory comparison is
-[bench/TINYJIT_ADVANTAGE_COMPILE_VS_RUN.png](bench/TINYJIT_ADVANTAGE_COMPILE_VS_RUN.png)
-and [bench/results/tinyjit_advantage_compile_vs_run.md](bench/results/tinyjit_advantage_compile_vs_run.md).
-The single-image all-scenarios summary and article are
-[bench/BENCHMARK_ALL_SCENARIOS.png](bench/BENCHMARK_ALL_SCENARIOS.png) and
-[bench/BENCHMARK_ALL_SCENARIOS.md](bench/BENCHMARK_ALL_SCENARIOS.md)
-(generator [bench/benchmark_all_scenarios.py](bench/benchmark_all_scenarios.py)).
 
 ## JIT Overview
 
@@ -1404,7 +1173,7 @@ handwritten ARM64 assembler/translator:
   entry**: a boundary thunk decodes the wrapper once and pushes one VM root slot;
   the internal entry passes arguments in `w0..w3`, carries decoded base/len/valid
   in `x22/w23/w24`, and points `x20` at a native stack slot array
-  (`16 + align16(nregs*4)` B frame, 80 B for binarytrees); recursive self-calls
+  (`16 + align16(nregs*4)` B frame); recursive self-calls
   no longer establish VM frames; any cold/out-of-bounds/type error enters
   `tj_rt_fast_deopt` to materialize the full VM frame and continue interpreting.
 - `GETIDX`/`SETIDX` for ordinary arrays, `u8_array`/`byte_array` and
@@ -1463,18 +1232,16 @@ Complete instruction encoding, translation pipeline, helper ABI and GC invariant
 make test
 ```
 
-The test suite contains 58 positive programs (byte-for-byte interpreter vs JIT
+The test suite contains 57 positive programs (byte-for-byte interpreter vs JIT
 comparison), 72 error programs, plus import preprocessing/nested relative import,
-http-server input 10, merkletrees official input 10, matrix input 32, nbody
-official input 1000, lru official input 10 1000, nsieve official input 4 JIT/
-interpreter smoke tests, C FFI dynamic library/struct/nested struct tests,
-stdin/TJ_PATH/stdlib module tests and local HTTP GET/POST loopback tests;
+C FFI dynamic library/struct/nested struct tests, stdin/TJ_PATH/stdlib module
+tests and local HTTP GET/POST loopback tests;
 covering arithmetic/comparison/short-circuit, all integer/float types and
 conversions, big-integer multiply overflow, nested scopes, recursion and mutual
 recursion, multi-argument/deep-recursive self-calls, arrays/objects/strings,
-binarytrees official unit test (input 10), JSON parse/stringify/MD5/float format,
+JSON parse/stringify/MD5/float format,
 complete math builtins and type preservation, inline ARM64 assembly, child
-process API, LRU and multi-argument `arg(i)`, GC stress, free-list fragmentation
+process API, multi-argument `arg(i)`, GC stress, free-list fragmentation
 and compaction fallback, heap shrink, OSR, hot function entry, wide stack frames
 triggering helper in-stack growth, cold-loop zero JIT mapping, and JSON memory
 stat invariants; new syntax tests cover `for`/`foreach`/`break`/`continue`,
@@ -1543,11 +1310,7 @@ tinyjit/
     main.c            CLI and memory report
   examples/           hello.tj, fib.tj, FFI and Zygote/agent supervisor examples
   stdlib/std/         fs/os/path/http/url/time/crypto/json/map/net/kmp modules
-  tests/              58 positive cases + 72 error cases + imports/ + ffi/ + run.sh
-  bench/              microbenchmark, layout, binarytrees, http-server, merkletrees,
-                      matrix, nbody, json-serde, lru, knucleotide, nsieve, kmp,
-                      kmp500, kmp5000, kmp5000-recompile, kmp5000-flow, all-scenarios
-                      summary BENCHMARK_SUMMARY_ALL.md and raw results/
+  tests/              57 positive cases + 72 error cases + imports/ + ffi/ + run.sh
 ```
 
 ## Limitations
@@ -1598,9 +1361,6 @@ tinyjit/
 - JIT prioritizes memory compactness: values remain in 4 B VM slots; SSA IR and
   register allocation are only a transient compile plan freed after code
   installation; code pages are not reclaimed during the VM lifetime.
-- Loads like binarytrees ("allocate a node each time + cross helpers on every
-  recursion") expose current JIT call overhead; full comparison in
-  [bench/BINARYTREES.md](bench/BINARYTREES.md).
 - `--stats` reports heap, value stack, program buffers, code pages and VM struct;
   the host C stack only reports the estimated generated 32 B JIT saved-reg frame,
   not libc/recursive helper native stacks.
