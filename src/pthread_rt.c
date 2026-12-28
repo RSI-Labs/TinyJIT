@@ -146,12 +146,8 @@ static TjValue copy_value(VM *dst, VM *src, TjValue v, int depth) {
       return arr;
     }
     case HJ_OBJECT: {
-      uint32_t cell = tj_heap_cell(v);
-      uint32_t count = hj_count(src->heap[cell]);
-      uint32_t key_cells = (count + 1u) / 2u;
-      const uint8_t *rawkeys =
-          (const uint8_t *)(src->heap + cell + 1u);
-      TjValue *vals = src->heap + cell + 1u + key_cells;
+      uint32_t count = heap_object_len(src, v);
+      TjValue *vals = heap_object_values(src, v, NULL);
       uint32_t save = dst->sp;
       vm_ensure_stack(dst, save + count * 2u);
       for (uint32_t i = 0; i < count * 2u; i++) {
@@ -159,8 +155,7 @@ static TjValue copy_value(VM *dst, VM *src, TjValue v, int depth) {
       }
       dst->sp = save + count * 2u;
       for (uint32_t i = 0; i < count; i++) {
-        uint16_t kid = (uint16_t)((uint16_t)rawkeys[i * 2u] |
-                                  ((uint16_t)rawkeys[i * 2u + 1u] << 8));
+        uint32_t kid = heap_object_key_at(src, v, i);
         dst->stack[save + i * 2u] = tj_make_int((int32_t)kid);
         dst->stack[save + i * 2u + 1u] =
             copy_value(dst, src, vals[i], depth + 1);
@@ -268,9 +263,13 @@ static void free_worker_program(Program *p) {
   free(p);
 }
 
+typedef struct PthreadWorker PthreadWorker;
+typedef struct PthreadVmState PthreadVmState;
+
 typedef struct PthreadEntry {
   uint32_t id;
   pthread_t thread;
+  PthreadWorker *worker;
   VM *worker_vm;
   Program *worker_prog;
   uint32_t argc;
@@ -283,11 +282,24 @@ typedef struct PthreadEntry {
   struct PthreadEntry *next;
 } PthreadEntry;
 
-typedef struct {
+struct PthreadVmState {
   PthreadEntry *head;
   int wake_r;
   int wake_w;
-} PthreadVmState;
+  PthreadWorker *workers;
+  pthread_mutex_t pool_mu;
+  pthread_cond_t pool_cv;
+  pthread_cond_t done_cv;
+  bool pool_stopping;
+  bool pool_initialized;
+};
+
+struct PthreadWorker {
+  pthread_t thread;
+  PthreadVmState *ps;
+  PthreadEntry *job;
+  struct PthreadWorker *next;
+};
 
 static pthread_mutex_t g_thread_id_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t g_next_thread_id = 1u;
@@ -300,6 +312,10 @@ static PthreadVmState *pthread_state(VM *vm, bool create) {
     if (!st) {
       vm_fail(vm, "out of memory creating pthread state");
     }
+    pthread_mutex_init(&st->pool_mu, NULL);
+    pthread_cond_init(&st->pool_cv, NULL);
+    pthread_cond_init(&st->done_cv, NULL);
+    st->pool_initialized = true;
     st->wake_r = -1;
     st->wake_w = -1;
     vm->pthread_state = st;
@@ -365,8 +381,7 @@ static void destroy_worker(PthreadEntry *e) {
   }
 }
 
-static void *pthread_entry_main(void *arg) {
-  PthreadEntry *e = (PthreadEntry *)arg;
+static void pthread_run_job(PthreadEntry *e) {
   TjValue result = TJ_NIL;
   if (tj_vm_call_closure_rooted(e->worker_vm, 0, 1, e->argc, &result)) {
     e->failed = false;
@@ -375,9 +390,92 @@ static void *pthread_entry_main(void *arg) {
     e->failed = true;
     snprintf(e->error, sizeof(e->error), "%s", tj_vm_error(e->worker_vm));
   }
-  __atomic_store_n(&e->done, true, __ATOMIC_RELEASE);
-  pthread_signal_wake_fd(e->wake_w);
+}
+
+static void *pthread_worker_main(void *arg) {
+  PthreadWorker *w = (PthreadWorker *)arg;
+  PthreadVmState *ps = w->ps;
+  for (;;) {
+    pthread_mutex_lock(&ps->pool_mu);
+    while (!w->job && !ps->pool_stopping) {
+      pthread_cond_wait(&ps->pool_cv, &ps->pool_mu);
+    }
+    if (!w->job) {
+      pthread_mutex_unlock(&ps->pool_mu);
+      break;
+    }
+    PthreadEntry *e = w->job;
+    int wake_w = e->wake_w;
+    pthread_mutex_unlock(&ps->pool_mu);
+    pthread_run_job(e);
+    /*
+     * Publish completion under the pool lock, then clear the slot.  The
+     * entry is never touched after the release store, so async waiters may
+     * reclaim it immediately once done becomes true.
+     */
+    pthread_mutex_lock(&ps->pool_mu);
+    __atomic_store_n(&e->done, true, __ATOMIC_RELEASE);
+    w->job = NULL;
+    pthread_cond_broadcast(&ps->done_cv);
+    pthread_mutex_unlock(&ps->pool_mu);
+    pthread_signal_wake_fd(wake_w);
+  }
   return NULL;
+}
+
+static int pthread_dispatch_job(PthreadVmState *ps, PthreadEntry *e) {
+  if (!ps->pool_initialized) {
+    return EINVAL;
+  }
+  pthread_mutex_lock(&ps->pool_mu);
+  PthreadWorker *idle = NULL;
+  for (PthreadWorker *w = ps->workers; w; w = w->next) {
+    if (!w->job) {
+      idle = w;
+      break;
+    }
+  }
+  if (idle) {
+    idle->job = e;
+    e->worker = idle;
+    pthread_cond_broadcast(&ps->pool_cv);
+    pthread_mutex_unlock(&ps->pool_mu);
+    return 0;
+  }
+  PthreadWorker *nw = calloc(1, sizeof(*nw));
+  if (!nw) {
+    pthread_mutex_unlock(&ps->pool_mu);
+    return ENOMEM;
+  }
+  nw->ps = ps;
+  nw->job = e;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  (void)pthread_attr_setstacksize(&attr, 1024u * 1024u);
+  int rc = pthread_create(&nw->thread, &attr, pthread_worker_main, nw);
+  pthread_attr_destroy(&attr);
+  if (rc != 0) {
+    free(nw);
+    pthread_mutex_unlock(&ps->pool_mu);
+    return rc;
+  }
+  nw->next = ps->workers;
+  ps->workers = nw;
+  e->worker = nw;
+  pthread_cond_broadcast(&ps->pool_cv);
+  pthread_mutex_unlock(&ps->pool_mu);
+  return 0;
+}
+
+static void pthread_wait_entry_done(PthreadVmState *ps, PthreadEntry *e) {
+  if (!ps || !ps->pool_initialized || !e || !e->worker) {
+    return;
+  }
+  pthread_mutex_lock(&ps->pool_mu);
+  while (e->worker->job == e) {
+    pthread_cond_wait(&ps->done_cv, &ps->pool_mu);
+  }
+  pthread_mutex_unlock(&ps->pool_mu);
 }
 
 static TjValue spawn_internal(VM *parent, uint32_t fid_hint,
@@ -464,11 +562,7 @@ static TjValue spawn_internal(VM *parent, uint32_t fid_hint,
   e->next = ps->head;
   ps->head = e;
 
-  pthread_attr_t attr;
-  pthread_attr_init(&attr);
-  (void)pthread_attr_setstacksize(&attr, 1024u * 1024u);
-  int rc = pthread_create(&e->thread, &attr, pthread_entry_main, e);
-  pthread_attr_destroy(&attr);
+  int rc = pthread_dispatch_job(ps, e);
   if (rc != 0) {
     ps->head = e->next;
     destroy_worker(e);
@@ -557,15 +651,8 @@ static void pthread_claim_cleanup(VM *vm, void *data) {
 }
 
 static bool pthread_finish_join(VM *vm, PthreadEntry *e, TjValue *out) {
-  int rc = pthread_join(e->thread, NULL);
-  if (rc != 0) {
-    char errmsg[256];
-    snprintf(errmsg, sizeof(errmsg), "pthread_join failed: %s",
-             strerror(rc));
-    destroy_worker(e);
-    free(e);
-    vm_fail(vm, "%s", errmsg);
-  }
+  PthreadVmState *ps = pthread_state(vm, false);
+  pthread_wait_entry_done(ps, e);
   if (e->failed) {
     char errmsg[256];
     snprintf(errmsg, sizeof(errmsg), "%s", e->error);
@@ -630,10 +717,23 @@ void pthread_vm_destroy(VM *vm) {
   if (!ps) {
     return;
   }
+  if (ps->pool_initialized) {
+    pthread_mutex_lock(&ps->pool_mu);
+    ps->pool_stopping = true;
+    pthread_cond_broadcast(&ps->pool_cv);
+    pthread_mutex_unlock(&ps->pool_mu);
+    PthreadWorker *w = ps->workers;
+    while (w) {
+      PthreadWorker *next = w->next;
+      (void)pthread_join(w->thread, NULL);
+      free(w);
+      w = next;
+    }
+    ps->workers = NULL;
+  }
   PthreadEntry *e = ps->head;
   while (e) {
     PthreadEntry *next = e->next;
-    (void)pthread_join(e->thread, NULL);
     destroy_worker(e);
     free(e);
     e = next;
@@ -643,6 +743,11 @@ void pthread_vm_destroy(VM *vm) {
   }
   if (ps->wake_w >= 0) {
     close(ps->wake_w);
+  }
+  if (ps->pool_initialized) {
+    pthread_mutex_destroy(&ps->pool_mu);
+    pthread_cond_destroy(&ps->pool_cv);
+    pthread_cond_destroy(&ps->done_cv);
   }
   free(ps);
   vm->pthread_state = NULL;

@@ -132,7 +132,7 @@ fn greet_task(name) {
 
 ### Raw memory（`raw_ptr<T>` / `raw_slice<T>`）在 Zygote 中的语义
 
-`raw_alloc<T>` 分配的底层 `calloc` 内存和 GC 堆中的 4-cell raw wrapper 都不是共享
+`raw_alloc<T>` 分配的底层清零宿主内存（`calloc`/大块匿名 `mmap`）和 GC 堆中的 4-cell raw wrapper 都不是共享
 内存对象；它们只是进程虚拟地址空间中的普通页面：
 
 - 父进程在预加载阶段通过 `raw_alloc`/`raw_slice_from_address` 建立的缓冲区会被

@@ -361,7 +361,10 @@ parallel foreach (let x in [1, 2, 3]) {
 }
 ```
 
-`parallel` 只能直接出现在 `for` / `foreach` 前面。当前单 VM 实现按确定性顺序执行，并保留并行提示；不要把普通共享堆变量当作跨线程共享状态。
+`parallel` 只能直接出现在 `for` / `foreach` 前面。并行安全循环体（无 break/continue/print/
+外层普通变量写入；atomic 句柄和 raw memory 可共享）会被抽取为闭包，通过 pthread worker pool
+作为隔离 worker-VM 任务真正并行并 join；其余循环体按确定性顺序执行。普通共享堆变量不会
+跨 worker 共享。
 
 ## 6. 函数、Lambda 与闭包
 
@@ -657,7 +660,7 @@ type Points = struct Point[];
 **非 GC 裸内存**接口：
 
 ```text
-raw_alloc<i32>(n)              // calloc 分配并清零 n 个 T，返回 raw_slice<T>
+raw_alloc<i32>(n)              // 分配并清零 n 个 T（calloc 或大块匿名 mmap），返回 raw_slice<T>
 raw_null<i32>()                // 空 raw_ptr<T>
 raw_ptr_of(slice)              // raw_slice<T> -> raw_ptr<T>
 raw_slice_of(ptr, len)         // raw_ptr<T> + 长度 -> raw_slice<T>
@@ -710,7 +713,7 @@ raw_free_memory(s);                          // 手动释放，GC 不会回收�
 
 内存模型与限制：
 
-- `raw_alloc<T>(n)` 用宿主 `calloc` 分配**非移动、非 GC 扫描**的内存；`raw_slice<T>` /
+- `raw_alloc<T>(n)` 用宿主清零分配（`calloc`，或 >= 256 KiB 使用匿名 `mmap`）提供**非移动、非 GC 扫描**的内存；`raw_slice<T>` /
   `raw_ptr<T>` 值本身仍是 4 B `TjValue`，其 wrapper 位于 GC 堆中，占 4 cells（16 B：
   header、raw marker、64-bit 地址）。GC 搬迁 wrapper 时只更新引用，不改写底层 malloc
   地址，所以裸内存指针不会悬空。
@@ -1674,7 +1677,7 @@ qualified_name = IDENT { "." IDENT } ;
 - `for`/`foreach x in iterable` 按 `len` + `seq_get` 顺序遍历；
 - `break` 跳出最近循环，`continue` 进入最近循环的下一轮（`for` 会执行 update）；
 - 循环变量与循环体拥有块作用域；
-- `parallel` 循环当前按确定性顺序执行，并写入 parallel 标记。
+- `parallel` 循环对安全循环体真正并行，其余回退确定性顺序执行，并保留 parallel 标记。
 
 ### 18.7 赋值
 
@@ -1731,10 +1734,11 @@ qualified_name = IDENT { "." IDENT } ;
 - 所有值仍是 4 B 槽；普通数组/对象/字符串/Map/闭包使用紧凑 packed heap；
 - GC 是非移动 mark-sweep + 碎片整理/年轻代策略；闭包捕获、fiber 栈、模块对象、根栈均作为 GC 根；
 - `raw_ptr<T>` / `raw_slice<T>` 的 wrapper 在 GC 堆中占 4 cells（16 B），地址字段按
-  普通整数存储、不参与 GC 扫描；底层 `raw_alloc` 内存来自宿主 `calloc`，GC 不移动、
+  普通整数存储、不参与 GC 扫描；底层 `raw_alloc` 内存来自宿主（`calloc`/大块匿名 `mmap`），GC 不移动、
   不扫描、不自动回收；`raw_free_memory` 必须由调用者手动调用且不能重复释放；
 - 含 `yield`/`try` 等动态特性导致 JIT 翻译失败时自动回退解释器，不改变语言结果；
-- `parallel for/foreach` 不保证并行调度；只有 `pthread` 线程模型使用独立 VM 真正并行。
+- `parallel for/foreach` 对安全循环体通过隔离 VM 的 pthread worker pool 真正并行；
+  不安全循环体保持确定性顺序执行。
 
 ## 20. 并发与 FFI 语义
 
@@ -2009,7 +2013,7 @@ float32_array, float64_array
 
 | 函数 | 说明 |
 | --- | --- |
-| `raw_alloc<T>(n)` | `calloc` 分配并清零 `n` 个 `T`，返回 `raw_slice<T>`；`T` 必须是具体数值类型，`n >= 0` |
+| `raw_alloc<T>(n)` | 分配并清零 `n` 个 `T`（`calloc`，或 >= 256 KiB 使用匿名 `mmap`），返回 `raw_slice<T>`；`T` 必须是具体数值类型，`n >= 0` |
 | `raw_null<T>()` | 返回空 `raw_ptr<T>`（地址 0） |
 | `raw_ptr_of(slice)` | `raw_slice<T>` -> `raw_ptr<T>`，无长度 |
 | `raw_slice_of(ptr, len)` | `raw_ptr<T>` + 非负长度 -> `raw_slice<T>` |
@@ -2105,7 +2109,8 @@ TINYJIT_SOCKET=SOCKET tinyjit-ipc-cli FUNCTION [--arg N]...
 - 强制静态类型检查/类型推导始终开启（见 9.1.1）；动态边界（`any`/未知类型）仍保留
   运行时检查，不提供完整 Hindley-Milner 泛型语法；未标注参数在调用点类型冲突时
   自动拓宽为动态 `any`；
-- `parallel for/foreach` 目前是单 VM 顺序执行并保留 hint，不自动多核；
+- `parallel for/foreach` 对安全循环体通过 pthread worker pool 真正并行，其余回退单 VM
+  确定性顺序执行；
 - 每个 fiber 固定 64 KiB 原生 C 栈；没有抢占式调度；死循环不会自动让出；
 - 闭包捕获是快照式、每个闭包独立捕获槽，不提供跨闭包共享可变 upvalue；
 - `try/catch` 不能捕获普通运行时错误（只捕获显式 `throw`）；无 `finally`；

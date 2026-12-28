@@ -16,6 +16,11 @@
    依赖图级联失效 + LRU/权限/指标；以及 Scheme C 共享 JIT native code cache
    （PIC 机器码 + relocation/deopt/GC-root 元数据 + 共享可执行 mmap）；详见
    [docs/MODULE_CACHE.md](MODULE_CACHE.md)
+8. 最新一轮优化：递归 `raw_ptr<int>`/`raw_slice<int>` 的未装箱 native int fast
+   entry 与基本块槽位缓存；紧凑 header-key 固定形状 1–2 字段对象（8 B/12 B）；
+   可复用 pthread worker pool + 安全循环体的真并行循环分发 + 有界 fiber C 栈池；
+   磁盘持久化 JIT native blob（`.tjmb`）与 `--jit-warmup`；JSON 字符串/整数快路径、
+   HTTP/1.1 keep-alive 连接池及 FFI 小字符串参数栈缓冲。
 
 ## 1. 冷路径分离与共享 stub
 
@@ -194,7 +199,7 @@ deopt 点无需额外寄存器/栈映射。测试 `39_loop_specialization.tj` �
 
 ### 5.1 Raw memory 与 GC/JIT 边界
 
-`raw_alloc<T>(n)` 的底层缓冲区由宿主 `calloc` 分配，不在 packed heap 内：
+`raw_alloc<T>(n)` 的底层缓冲区由宿主清零分配（`calloc`，或 >= 256 KiB 使用匿名 `mmap`），不在 packed heap 内：
 
 * `raw_ptr<T>` / `raw_slice<T>` wrapper 固定 4 cells = 16 B：header +
   `HJ_RAW_PTR_MARK(0x200)/HJ_RAW_SLICE_MARK(0x300) + TjNumKind` + 64-bit 地址；

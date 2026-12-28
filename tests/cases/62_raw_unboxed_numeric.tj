@@ -1,0 +1,37 @@
+// Native unboxed raw<int> recursion: booleans, negatives, raw loads/stores,
+// and fallback for a recursive function returning bool.
+fn sum_slice(s, n) {
+  if (n <= 0) {
+    return 0;
+  }
+  let v = s[n - 1];
+  if (v < 0) {
+    return sum_slice(s, n - 1) + v;
+  }
+  return sum_slice(s, n - 1) + v;
+}
+
+fn has_neg(s, n) {
+  if (n <= 0) {
+    return false;
+  }
+  if (s[n - 1] < 0) {
+    return true;
+  }
+  return has_neg(s, n - 1);
+}
+
+let sl: raw_slice<int> = raw_alloc<int>(64);
+let i = 0;
+while (i < 64) {
+  sl[i] = i * 5 - 150;
+  i = i + 1;
+}
+let s = 0;
+let rep = 0;
+while (rep < 8) {
+  s = s + sum_slice(sl, 64);
+  rep = rep + 1;
+}
+print("raw", s, has_neg(sl, 64), sl[0], sl[63]);
+raw_free_memory(sl);

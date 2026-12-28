@@ -11,12 +11,13 @@ TinyJIT 的主 VM 是**紧凑堆、移动 GC、单线程访问**，同时提供�
   `ucontext` fiber 运行时，返回 4 B `HJ_FIBER` 句柄；coroutine 只在
   `resume/send/await` 时执行，async/spawn 任务进入事件循环自动调度。
 - **真正的 OS pthread**：`pthread fn`、`pthread f(args)`、`pthread_spawn` /
-  `pthread_create` 使用 POSIX `pthread_create`，每个 worker 拥有独立 VM/堆/GC；
-  参数和结果深拷贝，共享状态通过全局 atomic/mutex/cond 句柄传递。
+  `pthread_create` 使用 POSIX 线程，每 VM 的 worker pool 复用空闲线程；每个 worker
+  拥有独立 VM/堆/GC；参数和结果深拷贝，共享状态通过全局 atomic/mutex/cond 句柄传递。
 
 async/await 仍是**单 VM、单 OS 线程、非抢占式**的：CPU 密集任务会阻塞同一事件循环中的
-其他任务；要利用多核必须使用 `pthread` 或子进程。`parallel for` / `parallel foreach`
-仍是确定性顺序执行并保留 parallel hint，不冒充共享堆多线程。
+其他任务；要利用多核可使用 `pthread`、子进程或 `parallel for` / `parallel foreach`。
+parallel 循环对并行安全循环体通过每 VM 的 pthread worker pool 提交隔离 worker-VM 任务；
+共享可变状态必须使用 atomic 句柄或 raw 非 GC 内存。
 
 `raw_ptr<T>` / `raw_slice<T>`（别名 `raw_memory_ptr<T>` / `raw_memory_slice<T>`）
 提供不受 GC 管理的裸内存视图：同一 VM 内多个 fiber/task 共享地址空间，但 GC 不会
@@ -171,8 +172,9 @@ let c = pthread_spawn(worker, [1000, counter]); // 任意函数值 + 参数数�
 print(pthread_join(a), join(b), join(c), atomic_load(counter));
 ```
 
-- 每个 worker 创建独立 `VM`、堆、GC、值栈和函数元数据克隆；共享 Program 的只读
-  字节码/常量字节/名称表；默认 pthread 栈 1 MiB。worker 可独立运行 JIT。
+- 每个 VM 懒维护一个 **pthread worker pool**：新任务优先交给空闲池线程，否则创建
+  新的 1 MiB 栈 worker。每个任务仍创建独立 `VM`、堆、GC、值栈和函数元数据克隆，
+  共享 Program 的只读字节码/常量字节/名称表；worker 可独立运行 JIT。
 - 参数/闭包捕获值/数组/Map/对象/struct 在创建线程和 join 返回值时深拷贝（最多 64 层）；
   普通堆对象不共享。跨线程修改数组应通过返回值或同步设计。
 - `raw_ptr<T>` / `raw_slice<T>` 参数/返回值在 pthread 深拷贝时只复制 **4-cell wrapper
@@ -218,11 +220,17 @@ parallel foreach (let x in [1, 2, 3]) {
 1. 完整解析 `parallel for`、`parallel foreach`、`parallel for (let x in arr)` 和无括号
    `parallel foreach x in arr`；
 2. `break`/`continue`/循环块作用域与普通循环一致；
-3. 迭代按确定性顺序在当前 fiber 执行，共享变量/数组更新可预测且无需锁；
-4. 编译器在函数元数据 `reserved` 中记录 parallel hint，供未来调度器/独立 worker 使用。
+3. 对**并行安全**循环体（无 `break`/`continue`/`return`/`yield`/`await`，无 `print`
+   或修改性 builtin 调用，不修改外层普通变量/数组/对象；允许读取捕获值、局部计算、
+   atomic 句柄、用户函数调用，以及对外层 `raw_ptr`/`raw_slice` 绑定的写入），编译器
+   将循环体抽取为闭包，分配固定长度 handle 数组，每次迭代通过 pthread worker pool
+   提交一个 worker-VM 任务，最后 join 全部 handle。atomic 句柄和 raw 地址保持共享，
+   普通堆值按 worker 拷贝，因此跨线程结果应使用 atomic 或 raw memory；
+4. 修改外层普通变量、含 print/break/continue 或不支持构造的循环保持确定性顺序回退；
+5. 函数元数据 `reserved` 中仍记录 parallel hint。
 
-真正并行可走独立 VM 的 `pthread` worker 或 POSIX 子进程；共享同一个紧凑堆/移动 GC
-需要 stop-the-world/锁协议，不符合当前内存优先设计。
+真正并行使用可复用独立 VM 的 `pthread` worker pool（或 POSIX 子进程）；共享同一个
+紧凑堆/移动 GC 需要 stop-the-world/锁协议，不符合当前内存优先设计。
 
 ## 运行时实现
 
@@ -372,6 +380,7 @@ exc_depth/thrown_value/err_jmp/force_direct_call`，因此解释器递归帧和 
 内存成本：
 
 - 每个活跃/挂起 fiber 固定 **64 KiB 原生 C 栈**（`TJ_FIBER_CSTACK_BYTES`）；
+  完成时 C 栈进入每 VM 有界复用池（最多 4 个栈）供后续 fiber 复用，溢出则释放；
   这是 stackful fiber 支持任意深度挂起/恢复的成本，也是大量并发 async 任务的主要内存
   来源；
 - 值栈初始至少 32 个 4 B 槽（128 B），按约 1.33 倍按需增长；
@@ -463,7 +472,7 @@ JIT 直接调用路径显式排除 `F_COROUTINE` 目标，回退 `tj_rt_call` �
 - raw memory 不受 GC 管理，跨线程/跨 fiber 共享时没有借用检查或自动释放；`raw_ptr`
   索引无 bounds check，`raw_slice` 只检查声明长度，重复释放/悬空指针/错误长度由调用者
   负责；
-- `parallel for/foreach` 仍按顺序执行并保留 hint；含 `yield` 的 `thread` 仍是协作式
-  fiber，不能利用多核；
+- `parallel for/foreach` 对安全循环体在 worker pool 上真正并行，否则回退确定性顺序；
+  含 `yield` 的 `thread` 仍是协作式 fiber，不能利用多核；
 - GC 回收不可达 fiber 的资源；已结束但仍被句柄引用的 fiber 只保留结果/错误元数据
   （C 栈和值栈已在完成返回时释放）。

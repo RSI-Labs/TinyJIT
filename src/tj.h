@@ -611,6 +611,7 @@ typedef struct Program {
 
 typedef struct {
   bool enable_jit;
+  bool jit_warmup;
   uint32_t jit_threshold;
   uint32_t nargs;
   int32_t args[TJ_MAX_ARGS];

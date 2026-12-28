@@ -384,9 +384,15 @@ fi
 # Local HTTP client round-trip (GET and POST) using the builtin http client.
 cat >"$TMP/http_fixture.py" <<'PY'
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import sys
+import sys, os
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def setup(self):
+        super().setup()
+        with open(sys.argv[2], "ab") as f:
+            f.write(b"x")
+
     def do_GET(self):
         body = b"pong" if self.path == "/ping" else b"missing"
         self.send_response(200 if self.path == "/ping" else 404)
@@ -411,7 +417,7 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
     f.write(str(srv.server_address[1]))
 srv.serve_forever()
 PY
-python3 "$TMP/http_fixture.py" "$TMP/http.port" >/dev/null 2>&1 &
+python3 "$TMP/http_fixture.py" "$TMP/http.port" "$TMP/http.conns" >/dev/null 2>&1 &
 HTTP_PID=$!
 port=""
 for _ in $(seq 1 100); do
@@ -438,6 +444,18 @@ if [ -n "$port" ]; then
 else
   fail "could not start local HTTP fixture server"
 fi
+  # Persistent HTTP/1.1 keep-alive: five GETs and one POST from one VM must
+  # reuse a single pooled TCP connection.
+  before_conns=$(wc -c <"$TMP/http.conns" | tr -d ' ')
+  printf 'let i = 0;\nlet s = "";\nwhile (i < 5) { let r = http_get("http://127.0.0.1:%s/ping", 5000); s = s + str(r.status) + r.body; i = i + 1; }\nlet p = http_post("http://127.0.0.1:%s/echo", "ka", 5000);\nprint(s, p.status, p.body);\n' "$port" "$port" >"$TMP/http_keep.tj"
+  "$TJ" --no-jit "$TMP/http_keep.tj" >"$TMP/http_keep.out" 2>"$TMP/http_keep.err"
+  http_keep_rc=$?
+  after_conns=$(wc -c <"$TMP/http.conns" | tr -d ' ')
+  if [ "$http_keep_rc" -ne 0 ] ||
+     [ "$(cat "$TMP/http_keep.out")" != "200pong200pong200pong200pong200pong 201 got:ka" ] ||
+     [ $((after_conns - before_conns)) -ne 1 ]; then
+    fail "HTTP keep-alive reuse test failed: conns=$((after_conns - before_conns)) err=$(cat "$TMP/http_keep.err")"
+  fi
 kill "$HTTP_PID" 2>/dev/null || true
 HTTP_PID=""
 
@@ -1137,6 +1155,85 @@ mc = obj["module_cache"]
 assert mc["enabled"] is True
 assert mc["entries"] >= 2 and mc["raw_misses"] >= 2
 PY
+fi
+
+# Phase 2 disk-persistent JIT blobs + --jit-warmup across daemon restarts.
+JIT_DISK="$TMP/jitdisk"
+mkdir -p "$JIT_DISK"
+JIT_SOCK="$TMP/jitdisk.sock"
+if start_cache_daemon "$JIT_SOCK" 4194304 "$TMP/jitd1" "$JIT_DISK"; then
+  "$TJ" --cache-socket "$JIT_SOCK" --jit-warmup \
+    tests/cases/07_hot_function.tj >"$TMP/jitw1.out" 2>"$TMP/jitw1.err"
+  if [ $? -ne 0 ]; then
+    fail "JIT disk cache warmup run failed: $(cat "$TMP/jitw1.err")"
+  fi
+  stop_cache_daemon "$STARTED_CACHE_PID"
+  STARTED_CACHE_PID=""
+  if ! ls "$JIT_DISK"/*.tjmb >/dev/null 2>&1; then
+    fail "JIT disk cache did not persist any .tjmb blobs"
+  fi
+  if start_cache_daemon "$JIT_SOCK" 4194304 "$TMP/jitd2" "$JIT_DISK"; then
+    "$TJ" --cache-socket "$JIT_SOCK" --jit-warmup --json \
+      tests/cases/07_hot_function.tj >"$TMP/jitw2.out" 2>"$TMP/jitw2.json"
+    if [ $? -ne 0 ]; then
+      fail "JIT disk cache warm run #2 failed: $(cat "$TMP/jitw2.json")"
+    else
+      python3 - "$TMP/jitw2.json" <<'PY' || fail "JIT disk cache reuse metrics invalid"
+import json, sys
+d = json.load(open(sys.argv[1]))
+j = d["jit"]
+assert j["funcs_jit"] >= 1
+assert j["cache_hits"] >= 1
+assert j["cache_puts"] == 0
+PY
+    fi
+    stop_cache_daemon "$STARTED_CACHE_PID"
+    STARTED_CACHE_PID=""
+  else
+    fail "JIT disk cache daemon restart failed"
+  fi
+else
+  fail "JIT disk cache daemon did not start"
+fi
+
+# Fast-native unboxed raw JIT blobs carry the unboxed-deopt helper relocation;
+# verify they survive a daemon restart and reload with zero misses/recompiles.
+JIT_FAST_DIR="$TMP/jitfast"
+mkdir -p "$JIT_FAST_DIR"
+JIT_FAST_SOCK="$TMP/jitfast.sock"
+if start_cache_daemon "$JIT_FAST_SOCK" 4194304 "$TMP/jitf1" "$JIT_FAST_DIR"; then
+  "$TJ" --cache-socket "$JIT_FAST_SOCK" --jit-warmup \
+    tests/cases/62_raw_unboxed_numeric.tj >"$TMP/jitf1.out" 2>"$TMP/jitf1.err"
+  if [ $? -ne 0 ] ||
+     [ "$(cat "$TMP/jitf1.out")" != "$(cat tests/cases/62_raw_unboxed_numeric.out)" ]; then
+    fail "fast-native JIT cache warmup failed: $(cat "$TMP/jitf1.err")"
+  fi
+  stop_cache_daemon "$STARTED_CACHE_PID"
+  STARTED_CACHE_PID=""
+  if start_cache_daemon "$JIT_FAST_SOCK" 4194304 "$TMP/jitf2" "$JIT_FAST_DIR"; then
+    "$TJ" --cache-socket "$JIT_FAST_SOCK" --jit-warmup --json \
+      tests/cases/62_raw_unboxed_numeric.tj >"$TMP/jitf2.out" 2>"$TMP/jitf2.json"
+    if [ $? -ne 0 ] ||
+       [ "$(cat "$TMP/jitf2.out")" != "$(cat tests/cases/62_raw_unboxed_numeric.out)" ]; then
+      fail "fast-native JIT cache warm run #2 failed: $(cat "$TMP/jitf2.json")"
+    else
+      python3 - "$TMP/jitf2.json" <<'PY' || fail "fast-native JIT cache reuse metrics invalid"
+import json, sys
+d = json.load(open(sys.argv[1]))
+j = d["jit"]
+assert j["funcs_jit"] >= 1
+assert j["cache_hits"] >= 1
+assert j["cache_misses"] == 0
+assert j["cache_puts"] == 0
+PY
+    fi
+    stop_cache_daemon "$STARTED_CACHE_PID"
+    STARTED_CACHE_PID=""
+  else
+    fail "fast-native JIT disk cache daemon restart failed"
+  fi
+else
+  fail "fast-native JIT disk cache daemon did not start"
 fi
 
 if [ "$failures" -ne 0 ]; then

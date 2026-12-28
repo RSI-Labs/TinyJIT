@@ -63,7 +63,8 @@ Option semantics:
 | `--cache-socket SOCKET` | fetch artifact from daemon and mmap, also enable Scheme C JIT native-code cache; auto fallback to local compile on connection/validation failure |
 | `--cache-stats SOCKET` | print daemon version, module artifact and JIT blob hit/miss/compile/invalidation/eviction/byte/entry counts as JSON |
 | `--cache-max-bytes N` | in daemon mode limit module artifact LRU and JIT blob LRU separately; in client mode limit Phase 1 source cache bytes (daemon default each LRU 64 MiB, Phase 1 default 16 MiB) |
-| `--cache-dir DIR` | daemon persistent artifact dir; files `<key-hash>.tjma`, 0600, temp file + atomic rename; after restart, hits directly by artifact hash + dependency stat validation |
+| `--cache-dir DIR` | daemon persistent cache dir; module artifacts `<key-hash>.tjma` and JIT native blobs `<key-hash>.tjmb`, 0600, temp file + atomic rename; after restart artifacts validate by hash + dependency stat and JIT blobs validate by key + blob hash/layout |
+| `--jit-warmup` | precompile all eligible functions before entry; together with `--cache-socket --cache-dir` this warms `.tjmb` blobs and makes later runs hit persistent shared native code before execution |
 | `--cache-compile-jobs N` | max concurrent daemon compile child processes (default 1, range 1-16; default 1 keeps peak memory lowest) |
 | `--cache-verify` | client forces full artifact FNV-1a hash recomputation; default trusts same-user 0600 socket daemon, checking only header/ranges/deps stat |
 | `--compile-artifact OUT` | expand imports and compile source into a precompiled artifact file |
@@ -427,8 +428,9 @@ dependencies, preventing use of stale artifacts.
   dependency stats rechecked client side;
 * Default memfd/anonymous temp artifact not persisted; macOS temp file unlinked
   immediately after creation, inode reclaimed by kernel after daemon exits; with
-  `--cache-dir`, artifacts atomically written to user-specified cache dir (0600
-  files, still full hash and dependency stat checked on load);
+  `--cache-dir`, artifacts (`.tjma`) and JIT blobs (`.tjmb`) are atomically
+  written to the user-specified cache dir (0600 files, full hash/key/layout
+  validation on load);
 * Do not place daemon socket in a shared directory writable by other users (0600
   protects socket file itself; parent directory permissions must be controlled by
   host).
@@ -615,9 +617,11 @@ shared pages follow OS PSS/first-touch semantics rather than summing per process
   header/ranges/deps hash without rescanning all payload bytes); `--cache-verify`
   forces end-to-end byte integrity; disk cache load and `--artifact`/public open
   always full validation;
-* `--cache-dir` persists only `ModuleArtifact`, not JIT native code; disk cache
-  files named by content/request key hash, old files from prior versions are not
-  auto-cleaned in same dir;
+* `--cache-dir` persists both `ModuleArtifact` (`.tjma`) and Scheme C JIT native
+  blobs (`.tjmb`); JIT `JIT_GET` falls back to a validated persistent `.tjmb` file
+  fd on memory miss, and `JIT_PUT` atomically writes `.tjmb` on admission. Files
+  are named by key hash (0600) and old files from prior versions are not
+  auto-cleaned in the same dir;
 * `--artifact` runs serialized bytecode without stat-checking original dependency
   source files by default (for distribution/precompile); use daemon/
   `--cache-socket` for source dependency validation;
@@ -630,7 +634,8 @@ shared pages follow OS PSS/first-touch semantics rather than summing per process
   blob; if platform rejects shared executable mapping, auto fallback to local map;
 * macOS uses `mmap(PROT_READ)+mprotect(PROT_READ|PROT_EXEC)` for shared executable
   pages; if platform policy rejects, auto degrade to local read-only blob copy
-  execution; JIT blobs not persisted to disk;
+  execution; with `--cache-dir`, JIT blobs are also persisted as `.tjmb` (0600,
+  atomic rename) and reloaded/validated after daemon restarts;
 * Shared executable pages require daemon and clients same user and ABI; daemon
   socket still belongs in protected directory.
 

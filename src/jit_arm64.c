@@ -37,6 +37,8 @@ void tj_jit_init_vm(VM *vm) {
   vm->rt_helpers[TJ_RT_HELPER_CALLVA] = (void *)&tj_rt_callva;
   vm->rt_helpers[TJ_RT_HELPER_DEOPT] = (void *)&tj_rt_deopt;
   vm->rt_helpers[TJ_RT_HELPER_FAST_DEOPT] = (void *)&tj_rt_fast_deopt;
+  vm->rt_helpers[TJ_RT_HELPER_FAST_DEOPT_UNBOXED] =
+      (void *)&tj_rt_fast_deopt_unboxed;
   vm->rt_helpers[TJ_RT_HELPER_FAST_PUSH_ROOT] =
       (void *)&tj_rt_fast_push_root;
   vm->rt_helpers[TJ_RT_HELPER_MAKE_ARRAY] = (void *)&tj_rt_make_array;
@@ -508,6 +510,12 @@ static uint32_t enc_csel_w(int rd, int rn, int rm, int cond) {
          ((uint32_t)rn << 5) | (uint32_t)rd;
 }
 
+/* CSET Wd, cond == CSINC Wd, WZR, WZR, invert(cond). */
+static uint32_t enc_cset_w(int rd, int cond) {
+  return 0x1A800400u | (31u << 16) | (((uint32_t)cond ^ 1u) << 12) |
+         (31u << 5) | (uint32_t)rd;
+}
+
 static uint32_t enc_csel_x(int rd, int rn, int rm, int cond) {
   return 0x9A800000u | ((uint32_t)rm << 16) | ((uint32_t)cond << 12) |
          ((uint32_t)rn << 5) | (uint32_t)rd;
@@ -917,6 +925,12 @@ typedef struct {
   uint32_t nfuse;
   uint32_t fuse_off;
   bool fast_native;
+  bool fast_skip_nilfill;
+  bool fast_unboxed;
+  uint64_t *fast_unboxed_wrap;
+  uint64_t *fast_unboxed_bool;
+  uint8_t *fast_targets;
+  uint64_t *fast_live;
   uint32_t cur_pc;
   uint32_t fast_internal_idx;
   uint32_t fast_boundary_call;
@@ -1550,13 +1564,32 @@ static bool emit_cold_blocks(JE *e) {
       }
     }
     if (e->fast_native) {
+      for (uint8_t si = 0; si < blk->spill_n; si++) {
+        emit(e, enc_str_w(blk->spill_reg[si], 20,
+                          (int)blk->spill_slot[si] * 4));
+      }
       emit(e, enc_mov_x(0, 19));
       emit_mov_w_imm(e, 1, e->fid);
       emit_mov_w_imm(e, 2, blk->imm2);
       emit(e, enc_mov_x(3, 20));
       emit_mov_w_imm(e, 4, e->fn->nregs);
       emit(e, enc_mov_w(5, 25));
-      emit_call_rt_helper(e, TJ_RT_HELPER_FAST_DEOPT);
+      if (e->fast_unboxed) {
+        uint32_t pc = blk->imm2;
+        uint64_t wmask =
+            (e->fast_unboxed_wrap && pc <= e->bc_len)
+                ? e->fast_unboxed_wrap[pc]
+                : 0u;
+        uint64_t bmask =
+            (e->fast_unboxed_bool && pc <= e->bc_len)
+                ? e->fast_unboxed_bool[pc]
+                : 0u;
+        emit_mov_x_imm64(e, 6, wmask);
+        emit_mov_x_imm64(e, 7, bmask);
+        emit_call_rt_helper(e, TJ_RT_HELPER_FAST_DEOPT_UNBOXED);
+      } else {
+        emit_call_rt_helper(e, TJ_RT_HELPER_FAST_DEOPT);
+      }
       uint32_t br = emit(e, enc_b());
       fixup_epilogue(e, br);
       if (e->oom) {
@@ -2581,7 +2614,9 @@ static void emit_raw_hoisted_getidx(JE *e, VLoc dst, VLoc arr, VLoc idx,
   cb->la = vloc_code(arr);
   cb->lb = vloc_code(idx);
   cb->ld = vloc_code(dst);
-  emit_cold_cbz(e, cold, 24);
+  if (!e->fast_native) {
+    emit_cold_cbz(e, cold, 24);
+  }
   emit_vload(e, 0, idx);
   emit(e, enc_lsr_w(1, 0, 29));
   emit_cold_cbnz(e, cold, 1);
@@ -2701,7 +2736,9 @@ static void emit_raw_hoisted_setidx(JE *e, VLoc arr, VLoc idx, VLoc val,
   cb->la = vloc_code(arr);
   cb->lb = vloc_code(idx);
   cb->lc = vloc_code(val);
-  emit_cold_cbz(e, cold, 24);
+  if (!e->fast_native) {
+    emit_cold_cbz(e, cold, 24);
+  }
   emit_vload(e, 0, idx);
   emit(e, enc_lsr_w(1, 0, 29));
   emit_cold_cbnz(e, cold, 1);
@@ -3938,9 +3975,10 @@ static void emit_setidx_fast(JE *e, VLoc arr, VLoc idx, VLoc val,
 }
 
 /*
- * Inline monomorphic-shape property lookup for objects with 1..4 fields.
- * The object layout packs 1..2 u16 keys per cell; values start after the key
- * cells. Larger objects, maps and missing/error cases use the cold block.
+ * Inline monomorphic-shape property lookup.  Compact 1..2 field objects
+ * encode both 12-bit key ids in the header and keep values immediately
+ * after it; legacy larger objects keep packed u16 key cells before values.
+ * Maps and missing/error cases use the out-of-line cold block.
  */
 static void emit_getprop_fast(JE *e, VLoc dst, VLoc obj, uint32_t key,
                               int32_t resume_bc) {
@@ -3965,20 +4003,51 @@ static void emit_getprop_fast(JE *e, VLoc dst, VLoc obj, uint32_t key,
   emit(e, enc_lsr_w(5, 4, 27));
   emit(e, enc_cmp_w_imm(5, HJ_OBJECT));
   emit_cold_bcc(e, cold, CC_NE);
+  emit_mov_w_imm(e, 1, key);
+
+  /* Compact flag lives at header bit 26. */
+  emit(e, enc_lsl_w(5, 4, 5));
+  emit(e, enc_lsr_w(5, 5, 31));
+  uint32_t not_compact_br = e->len;
+  emit(e, enc_cbz_w(5));
+
+  emit(e, enc_ubfm_w(5, 4, 24, 25)); /* count */
+  emit(e, enc_ubfm_w(6, 4, 12, 23)); /* key0 */
+  emit(e, enc_ubfm_w(7, 4, 0, 11));  /* key1 */
+  emit(e, enc_cmp_w_imm(5, 1));
+  emit_cold_bcc(e, cold, CC_CC);
+  emit(e, enc_cmp_w_reg(6, 1));
+  uint32_t ck1_br = e->len;
+  emit(e, enc_b_cond(CC_NE));
+  emit(e, enc_ldr_w(7, 3, 4));
+  emit_vstore(e, 7, dst);
+  uint32_t cdone0_br = e->len;
+  emit(e, enc_b());
+  uint32_t ck1 = e->len;
+  fixup_local(e, ck1_br, ck1, FIX_BCC);
+  emit(e, enc_cmp_w_imm(5, 2));
+  emit_cold_bcc(e, cold, CC_CC);
+  emit(e, enc_cmp_w_reg(7, 1));
+  emit_cold_bcc(e, cold, CC_NE);
+  emit(e, enc_ldr_w(7, 3, 8));
+  emit_vstore(e, 7, dst);
+  uint32_t cdone_br = e->len;
+  emit(e, enc_b());
+
+  /* Legacy 1..4-field inline key-cell layout. */
+  uint32_t legacy_idx = e->len;
+  fixup_local(e, not_compact_br, legacy_idx, FIX_CBZ);
   emit(e, enc_lsl_w(5, 4, 5));
   emit(e, enc_lsr_w(5, 5, 5));
   emit(e, enc_cmp_w_imm(5, 4));
   emit_cold_bcc(e, cold, CC_HI);
   emit_cold_cbz(e, cold, 5);
-
   emit(e, enc_ldr_w(6, 3, 4));
-  emit_mov_w_imm(e, 1, key);
   emit(e, enc_add_w_imm(7, 5, 1));
   emit(e, enc_lsr_w(7, 7, 1));
   emit(e, enc_add_w_imm(7, 7, 1));
-  emit(e, enc_add_x_reg(8, 3, 7, 2)); /* x8 = values base */
+  emit(e, enc_add_x_reg(8, 3, 7, 2));
 
-  /* Field 0 */
   emit(e, enc_lsl_w(7, 6, 16));
   emit(e, enc_lsr_w(7, 7, 16));
   emit(e, enc_cmp_w_reg(7, 1));
@@ -3986,10 +4055,9 @@ static void emit_getprop_fast(JE *e, VLoc dst, VLoc obj, uint32_t key,
   emit(e, enc_b_cond(CC_NE));
   emit(e, enc_ldr_w(7, 8, 0));
   emit_vstore(e, 7, dst);
-  uint32_t d0_br = e->len;
+  uint32_t ldone0_br = e->len;
   emit(e, enc_b());
 
-  /* Field 1 */
   uint32_t f1 = e->len;
   fixup_local(e, f1_br, f1, FIX_BCC);
   emit(e, enc_cmp_w_imm(5, 2));
@@ -4000,10 +4068,9 @@ static void emit_getprop_fast(JE *e, VLoc dst, VLoc obj, uint32_t key,
   emit(e, enc_b_cond(CC_NE));
   emit(e, enc_ldr_w(7, 8, 4));
   emit_vstore(e, 7, dst);
-  uint32_t d1_br = e->len;
+  uint32_t ldone1_br = e->len;
   emit(e, enc_b());
 
-  /* Field 2 */
   uint32_t f2 = e->len;
   fixup_local(e, f2_br, f2, FIX_BCC);
   emit(e, enc_cmp_w_imm(5, 3));
@@ -4016,10 +4083,9 @@ static void emit_getprop_fast(JE *e, VLoc dst, VLoc obj, uint32_t key,
   emit(e, enc_b_cond(CC_NE));
   emit(e, enc_ldr_w(7, 8, 8));
   emit_vstore(e, 7, dst);
-  uint32_t d2_br = e->len;
+  uint32_t ldone2_br = e->len;
   emit(e, enc_b());
 
-  /* Field 3 */
   uint32_t f3 = e->len;
   fixup_local(e, f3_br, f3, FIX_BCC);
   emit(e, enc_cmp_w_imm(5, 4));
@@ -4031,9 +4097,11 @@ static void emit_getprop_fast(JE *e, VLoc dst, VLoc obj, uint32_t key,
   emit_vstore(e, 7, dst);
 
   uint32_t done_idx = e->len;
-  fixup_local(e, d0_br, done_idx, FIX_B);
-  fixup_local(e, d1_br, done_idx, FIX_B);
-  fixup_local(e, d2_br, done_idx, FIX_B);
+  fixup_local(e, cdone0_br, done_idx, FIX_B);
+  fixup_local(e, cdone_br, done_idx, FIX_B);
+  fixup_local(e, ldone0_br, done_idx, FIX_B);
+  fixup_local(e, ldone1_br, done_idx, FIX_B);
+  fixup_local(e, ldone2_br, done_idx, FIX_B);
 }
 
 static void emit_setprop_fast(JE *e, VLoc obj, VLoc val, uint32_t key,
@@ -4060,28 +4128,54 @@ static void emit_setprop_fast(JE *e, VLoc obj, VLoc val, uint32_t key,
   emit(e, enc_lsr_w(5, 4, 27));
   emit(e, enc_cmp_w_imm(5, HJ_OBJECT));
   emit_cold_bcc(e, cold, CC_NE);
+  emit_mov_w_imm(e, 1, key);
+
+  emit(e, enc_lsl_w(5, 4, 5));
+  emit(e, enc_lsr_w(5, 5, 31));
+  uint32_t not_compact_br = e->len;
+  emit(e, enc_cbz_w(5));
+
+  emit(e, enc_ubfm_w(5, 4, 24, 25));
+  emit(e, enc_ubfm_w(7, 4, 12, 23));
+  emit(e, enc_cmp_w_imm(5, 1));
+  emit_cold_bcc(e, cold, CC_CC);
+  emit(e, enc_cmp_w_reg(7, 1));
+  uint32_t ck1_br = e->len;
+  emit(e, enc_b_cond(CC_NE));
+  emit(e, enc_str_w(6, 3, 4));
+  uint32_t cdone_br = e->len;
+  emit(e, enc_b());
+  uint32_t ck1 = e->len;
+  fixup_local(e, ck1_br, ck1, FIX_BCC);
+  emit(e, enc_cmp_w_imm(5, 2));
+  emit_cold_bcc(e, cold, CC_CC);
+  emit(e, enc_ubfm_w(7, 4, 0, 11));
+  emit(e, enc_cmp_w_reg(7, 1));
+  emit_cold_bcc(e, cold, CC_NE);
+  emit(e, enc_str_w(6, 3, 8));
+  uint32_t cdone2_br = e->len;
+  emit(e, enc_b());
+
+  uint32_t legacy_idx = e->len;
+  fixup_local(e, not_compact_br, legacy_idx, FIX_CBZ);
   emit(e, enc_lsl_w(5, 4, 5));
   emit(e, enc_lsr_w(5, 5, 5));
   emit(e, enc_cmp_w_imm(5, 4));
   emit_cold_bcc(e, cold, CC_HI);
   emit_cold_cbz(e, cold, 5);
-
   emit(e, enc_ldr_w(7, 3, 4));
-  emit_mov_w_imm(e, 1, key);
   emit(e, enc_add_w_imm(2, 5, 1));
   emit(e, enc_lsr_w(2, 2, 1));
   emit(e, enc_add_w_imm(2, 2, 1));
-  emit(e, enc_add_x_reg(8, 3, 2, 2)); /* x8 = values base */
-
+  emit(e, enc_add_x_reg(8, 3, 2, 2));
   emit(e, enc_lsl_w(2, 7, 16));
   emit(e, enc_lsr_w(2, 2, 16));
   emit(e, enc_cmp_w_reg(2, 1));
   uint32_t f1_br = e->len;
   emit(e, enc_b_cond(CC_NE));
   emit(e, enc_str_w(6, 8, 0));
-  uint32_t d0_br = e->len;
+  uint32_t ldone0_br = e->len;
   emit(e, enc_b());
-
   uint32_t f1 = e->len;
   fixup_local(e, f1_br, f1, FIX_BCC);
   emit(e, enc_cmp_w_imm(5, 2));
@@ -4091,9 +4185,8 @@ static void emit_setprop_fast(JE *e, VLoc obj, VLoc val, uint32_t key,
   uint32_t f2_br = e->len;
   emit(e, enc_b_cond(CC_NE));
   emit(e, enc_str_w(6, 8, 4));
-  uint32_t d1_br = e->len;
+  uint32_t ldone1_br = e->len;
   emit(e, enc_b());
-
   uint32_t f2 = e->len;
   fixup_local(e, f2_br, f2, FIX_BCC);
   emit(e, enc_cmp_w_imm(5, 3));
@@ -4105,9 +4198,8 @@ static void emit_setprop_fast(JE *e, VLoc obj, VLoc val, uint32_t key,
   uint32_t f3_br = e->len;
   emit(e, enc_b_cond(CC_NE));
   emit(e, enc_str_w(6, 8, 8));
-  uint32_t d2_br = e->len;
+  uint32_t ldone2_br = e->len;
   emit(e, enc_b());
-
   uint32_t f3 = e->len;
   fixup_local(e, f3_br, f3, FIX_BCC);
   emit(e, enc_cmp_w_imm(5, 4));
@@ -4118,9 +4210,11 @@ static void emit_setprop_fast(JE *e, VLoc obj, VLoc val, uint32_t key,
   emit(e, enc_str_w(6, 8, 12));
 
   uint32_t done_idx = e->len;
-  fixup_local(e, d0_br, done_idx, FIX_B);
-  fixup_local(e, d1_br, done_idx, FIX_B);
-  fixup_local(e, d2_br, done_idx, FIX_B);
+  fixup_local(e, cdone_br, done_idx, FIX_B);
+  fixup_local(e, cdone2_br, done_idx, FIX_B);
+  fixup_local(e, ldone0_br, done_idx, FIX_B);
+  fixup_local(e, ldone1_br, done_idx, FIX_B);
+  fixup_local(e, ldone2_br, done_idx, FIX_B);
 }
 
 /* ========================================================================= */
@@ -4516,6 +4610,97 @@ static bool bc_uses_reg(uint8_t op, const uint8_t *c, uint32_t r) {
   }
 }
 
+/*
+ * Return true when every bytecode register read in the forward-DAG function is
+ * definitely assigned on every path from entry (args are defined at entry).
+ * Such a native-fast function does not need per-call nil-fill of its native
+ * local slots: uninitialized slots can never be observed by the interpreter
+ * after a deopt, while deopt root materialization already replaces every
+ * heap-tagged native slot with the fresh raw-wrapper root.
+ */
+static bool fast_nilfill_elidable(JE *e) {
+  const uint8_t *bc = e->bc;
+  uint32_t bc_len = e->bc_len;
+  uint32_t nregs = e->fn->nregs;
+  if (nregs == 0 || nregs > 64u || bc_len == 0) {
+    return false;
+  }
+  uint64_t *def = calloc((size_t)bc_len + 1u, sizeof(uint64_t));
+  uint8_t *seen = calloc((size_t)bc_len + 1u, 1u);
+  if (!def || !seen) {
+    free(def);
+    free(seen);
+    return false;
+  }
+  uint64_t argmask = 0;
+  for (uint32_t r = 0; r < e->fn->arity && r < 64u; r++) {
+    argmask |= 1ull << r;
+  }
+  def[0] = argmask;
+  seen[0] = 1;
+  bool ok = true;
+  for (uint32_t pc = 0; pc < bc_len && ok;) {
+    const uint8_t *c = bc + pc;
+    int len = bc_instr_len(c[0]);
+    if (len <= 0 || pc + (uint32_t)len > bc_len) {
+      ok = false;
+      break;
+    }
+    if (!seen[pc]) {
+      pc += (uint32_t)len;
+      continue;
+    }
+    uint64_t m = def[pc];
+    for (uint32_t r = 0; r < nregs; r++) {
+      if (bc_uses_reg(c[0], c, r) && !(m & (1ull << r))) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) break;
+    int dst = bc_dst_reg(c[0], c);
+    if (dst >= 0 && (uint32_t)dst < nregs) {
+      m |= 1ull << (uint32_t)dst;
+    }
+    TjOp op = (TjOp)c[0];
+    uint32_t targets[2];
+    uint32_t nt = 0;
+    if (op == OP_JMP) {
+      int32_t t = 0;
+      if (!bc_branch_info(c, pc, &t) || t <= (int32_t)pc ||
+          (uint32_t)t > bc_len) {
+        ok = false;
+        break;
+      }
+      if ((uint32_t)t < bc_len) targets[nt++] = (uint32_t)t;
+    } else if (op == OP_JZ || op == OP_JNZ) {
+      int32_t t = 0;
+      if (!bc_branch_info(c, pc, &t) || t <= (int32_t)pc ||
+          (uint32_t)t > bc_len) {
+        ok = false;
+        break;
+      }
+      if ((uint32_t)t < bc_len) targets[nt++] = (uint32_t)t;
+      if (pc + (uint32_t)len < bc_len) targets[nt++] = pc + (uint32_t)len;
+    } else if (op != OP_RET && op != OP_RETNIL && op != OP_THROW) {
+      if (pc + (uint32_t)len < bc_len) targets[nt++] = pc + (uint32_t)len;
+    }
+    for (uint32_t i = 0; i < nt; i++) {
+      uint32_t t = targets[i];
+      if (!seen[t]) {
+        def[t] = m;
+        seen[t] = 1;
+      } else {
+        def[t] &= m;
+      }
+    }
+    pc += (uint32_t)len;
+  }
+  free(def);
+  free(seen);
+  return ok;
+}
+
 static bool bc_reg_live_in(const uint8_t *bc, uint32_t bc_len, uint32_t reg,
                            uint32_t target_pc) {
   if (target_pc >= bc_len) {
@@ -4737,6 +4922,369 @@ static bool fast_op_allowed(uint8_t op) {
 }
 
 /*
+ * Prove that a native-fast recursive function can keep every non-wrapper
+ * local unboxed as an int32 / boolean bit.  Only raw<int> elements are
+ * accepted so type identity is preserved (raw<u8/i8/...> reads produce
+ * distinct typed small integers and remain on the boxed fast path).
+ * The forward DAG is processed in bytecode order; branch edges always move
+ * to a higher pc (enforced by fast_qualify).
+ */
+static bool fast_analyze_unboxed(JE *e, const uint64_t *may) {
+  const TjFunc *fn = e->fn;
+  const Program *p = e->vm->prog;
+  const uint8_t *bc = e->bc;
+  uint32_t bc_len = e->bc_len;
+  uint32_t nregs = fn->nregs;
+  if (nregs == 0 || nregs > 64u) {
+    return false;
+  }
+  uint64_t *defs = calloc((size_t)bc_len + 1u, sizeof(uint64_t));
+  uint64_t *bools = calloc((size_t)bc_len + 1u, sizeof(uint64_t));
+  uint8_t *seen = calloc((size_t)bc_len + 1u, 1u);
+  if (!defs || !bools || !seen) {
+    free(defs);
+    free(bools);
+    free(seen);
+    return false;
+  }
+  uint64_t entry_def = 0;
+  for (uint32_t r = 1; r < fn->arity; r++) {
+    entry_def |= 1ull << r;
+  }
+  defs[0] = entry_def;
+  bools[0] = 0;
+  seen[0] = 1;
+  bool ok = true;
+
+#define FK_REQUIRE_INT(r)                                                     \
+  do {                                                                        \
+    uint32_t _r = (uint32_t)(r);                                              \
+    if (_r >= nregs || ((may[pc] >> _r) & 1u) ||                              \
+        !((defs[pc] >> _r) & 1u) || ((bools[pc] >> _r) & 1u)) {               \
+      ok = false;                                                             \
+      break;                                                                  \
+    }                                                                         \
+  } while (0)
+#define FK_REQUIRE_VAL(r)                                                     \
+  do {                                                                        \
+    uint32_t _r = (uint32_t)(r);                                              \
+    if (_r >= nregs || ((may[pc] >> _r) & 1u) ||                              \
+        !((defs[pc] >> _r) & 1u)) {                                           \
+      ok = false;                                                             \
+      break;                                                                  \
+    }                                                                         \
+  } while (0)
+#define FK_SET_INT(r)                                                         \
+  do {                                                                        \
+    uint32_t _r = (uint32_t)(r);                                              \
+    if (_r >= nregs) {                                                        \
+      ok = false;                                                             \
+      break;                                                                  \
+    }                                                                         \
+    out_def |= 1ull << _r;                                                    \
+    out_bool &= ~(1ull << _r);                                                \
+  } while (0)
+#define FK_SET_BOOL(r)                                                        \
+  do {                                                                        \
+    uint32_t _r = (uint32_t)(r);                                              \
+    if (_r >= nregs) {                                                        \
+      ok = false;                                                             \
+      break;                                                                  \
+    }                                                                         \
+    out_def |= 1ull << _r;                                                    \
+    out_bool |= 1ull << _r;                                                   \
+  } while (0)
+#define FK_CLEAR(r)                                                           \
+  do {                                                                        \
+    uint32_t _r = (uint32_t)(r);                                              \
+    if (_r < nregs) {                                                         \
+      out_def &= ~(1ull << _r);                                               \
+      out_bool &= ~(1ull << _r);                                              \
+    }                                                                         \
+  } while (0)
+
+  for (uint32_t pc = 0; pc < bc_len && ok;) {
+    const uint8_t *c = bc + pc;
+    int len = bc_instr_len(c[0]);
+    if (len <= 0 || pc + (uint32_t)len > bc_len) {
+      ok = false;
+      break;
+    }
+    if (!seen[pc]) {
+      pc += (uint32_t)len;
+      continue;
+    }
+    uint64_t out_def = defs[pc];
+    uint64_t out_bool = bools[pc];
+    uint8_t op = c[0];
+    uint32_t targets[2];
+    uint32_t nt = 0;
+    switch ((TjOp)op) {
+      case OP_CONST: {
+        uint32_t ci = bc_u16(c + 2);
+        if (ci >= p->nconsts || p->consts[ci * 2u + 1u] != UINT32_MAX) {
+          ok = false;
+          break;
+        }
+        uint32_t v = p->consts[ci * 2u];
+        FK_CLEAR(c[1]);
+        if (tj_is_int(v)) {
+          FK_SET_INT(c[1]);
+        } else if (v == TJ_TRUE || v == TJ_FALSE) {
+          FK_SET_BOOL(c[1]);
+        } else {
+          ok = false;
+        }
+        break;
+      }
+      case OP_MOV: {
+        uint32_t dst = c[1], src = c[2];
+        if (dst >= nregs || src >= nregs) {
+          ok = false;
+          break;
+        }
+        FK_CLEAR(dst);
+        if (!((may[pc] >> src) & 1u) && ((defs[pc] >> src) & 1u)) {
+          out_def |= 1ull << dst;
+          if ((bools[pc] >> src) & 1u) {
+            out_bool |= 1ull << dst;
+          }
+        }
+        break;
+      }
+      case OP_ADD:
+      case OP_SUB:
+      case OP_MUL:
+      case OP_DIV:
+      case OP_MOD: {
+        FK_REQUIRE_INT(c[2]);
+        FK_REQUIRE_INT(c[3]);
+        if (!ok) break;
+        FK_CLEAR(c[1]);
+        FK_SET_INT(c[1]);
+        break;
+      }
+      case OP_EQ:
+      case OP_NE:
+      case OP_LT:
+      case OP_LE:
+      case OP_GT:
+      case OP_GE: {
+        FK_REQUIRE_INT(c[2]);
+        FK_REQUIRE_INT(c[3]);
+        if (!ok) break;
+        FK_CLEAR(c[1]);
+        FK_SET_BOOL(c[1]);
+        break;
+      }
+      case OP_NEG: {
+        FK_REQUIRE_INT(c[2]);
+        if (!ok) break;
+        FK_CLEAR(c[1]);
+        FK_SET_INT(c[1]);
+        break;
+      }
+      case OP_NOT: {
+        FK_REQUIRE_VAL(c[2]);
+        if (!ok) break;
+        FK_CLEAR(c[1]);
+        FK_SET_BOOL(c[1]);
+        break;
+      }
+      case OP_GETIDX: {
+        uint32_t dst = c[1], arr = c[2], idx = c[3];
+        if (arr >= nregs || !((may[pc] >> arr) & 1u)) {
+          ok = false;
+          break;
+        }
+        FK_REQUIRE_INT(idx);
+        if (!ok) break;
+        FK_CLEAR(dst);
+        FK_SET_INT(dst);
+        break;
+      }
+      case OP_SETIDX: {
+        uint32_t arr = c[1], idx = c[2], val = c[3];
+        if (arr >= nregs || !((may[pc] >> arr) & 1u)) {
+          ok = false;
+          break;
+        }
+        FK_REQUIRE_INT(idx);
+        FK_REQUIRE_INT(val);
+        break;
+      }
+      case OP_CALL: {
+        uint32_t dst = c[1], base = c[2], argc = c[3];
+        if (base >= nregs || !((may[pc] >> base) & 1u) ||
+            argc != fn->arity) {
+          ok = false;
+          break;
+        }
+        for (uint32_t i = 1; i < argc && ok; i++) {
+          FK_REQUIRE_INT(base + i);
+        }
+        if (!ok) break;
+        FK_CLEAR(dst);
+        FK_SET_INT(dst);
+        break;
+      }
+      case OP_JZ:
+      case OP_JNZ: {
+        FK_REQUIRE_VAL(c[1]);
+        if (!ok) break;
+        int32_t t = 0;
+        if (!bc_branch_info(c, pc, &t) || t <= (int32_t)pc ||
+            (uint32_t)t >= bc_len) {
+          ok = false;
+          break;
+        }
+        targets[nt++] = (uint32_t)t;
+        if (pc + (uint32_t)len < bc_len) {
+          targets[nt++] = pc + (uint32_t)len;
+        }
+        break;
+      }
+      case OP_JMP: {
+        int32_t t = 0;
+        if (!bc_branch_info(c, pc, &t) || t <= (int32_t)pc ||
+            (uint32_t)t >= bc_len) {
+          ok = false;
+          break;
+        }
+        targets[nt++] = (uint32_t)t;
+        break;
+      }
+      case OP_RET: {
+        FK_REQUIRE_INT(c[1]);
+        break;
+      }
+      case OP_RETNIL:
+        ok = false;
+        break;
+      default:
+        ok = false;
+        break;
+    }
+    if (!ok) {
+      break;
+    }
+    if (op != OP_RET && op != OP_RETNIL) {
+      if (op != OP_JMP && pc + (uint32_t)len < bc_len &&
+          op != OP_JZ && op != OP_JNZ) {
+        targets[nt++] = pc + (uint32_t)len;
+      }
+      for (uint32_t i = 0; i < nt; i++) {
+        uint32_t t = targets[i];
+        if (t >= bc_len) {
+          continue;
+        }
+        if (!seen[t]) {
+          defs[t] = out_def;
+          bools[t] = out_bool;
+          seen[t] = 1;
+        } else {
+          uint64_t common = defs[t] & out_def;
+          uint64_t mismatch = (bools[t] ^ out_bool) & common;
+          common &= ~mismatch;
+          defs[t] = common;
+          bools[t] = bools[t] & common;
+        }
+      }
+    }
+    pc += (uint32_t)len;
+  }
+#undef FK_REQUIRE_INT
+#undef FK_REQUIRE_VAL
+#undef FK_SET_INT
+#undef FK_SET_BOOL
+#undef FK_CLEAR
+  if (ok) {
+    e->fast_unboxed_wrap =
+        malloc(((size_t)bc_len + 1u) * sizeof(uint64_t));
+    e->fast_unboxed_bool =
+        malloc(((size_t)bc_len + 1u) * sizeof(uint64_t));
+    if (!e->fast_unboxed_wrap || !e->fast_unboxed_bool) {
+      free(e->fast_unboxed_wrap);
+      free(e->fast_unboxed_bool);
+      e->fast_unboxed_wrap = NULL;
+      e->fast_unboxed_bool = NULL;
+      ok = false;
+    } else {
+      for (uint32_t i = 0; i <= bc_len; i++) {
+        e->fast_unboxed_wrap[i] = may[i];
+        e->fast_unboxed_bool[i] = (seen[i] && i < bc_len) ? bools[i] : 0u;
+      }
+    }
+  }
+  free(defs);
+  free(bools);
+  free(seen);
+  return ok;
+}
+
+static uint64_t *fast_build_liveness(JE *e) {
+  const uint8_t *bc = e->bc;
+  uint32_t bc_len = e->bc_len;
+  uint32_t nregs = e->fn->nregs;
+  if (nregs == 0 || nregs > 64u || bc_len == 0) {
+    return NULL;
+  }
+  uint32_t *pcs = malloc(((size_t)bc_len + 1u) * sizeof(uint32_t));
+  uint64_t *live = calloc((size_t)bc_len + 1u, sizeof(uint64_t));
+  if (!pcs || !live) {
+    free(pcs);
+    free(live);
+    return NULL;
+  }
+  uint32_t n = 0;
+  for (uint32_t pc = 0; pc < bc_len;) {
+    int len = bc_instr_len(bc[pc]);
+    if (len <= 0 || pc + (uint32_t)len > bc_len) {
+      free(pcs);
+      free(live);
+      return NULL;
+    }
+    pcs[n++] = pc;
+    pc += (uint32_t)len;
+  }
+  for (uint32_t i = n; i-- > 0;) {
+    uint32_t pc = pcs[i];
+    const uint8_t *c = bc + pc;
+    uint32_t len = (uint32_t)bc_instr_len(c[0]);
+    uint8_t op = c[0];
+    uint64_t out = 0;
+    if (op == OP_JMP || op == OP_JZ || op == OP_JNZ) {
+      int32_t t = 0;
+      if (bc_branch_info(c, pc, &t) && t > (int32_t)pc &&
+          (uint32_t)t < bc_len) {
+        out |= live[t];
+      }
+      if (op != OP_JMP && pc + len < bc_len) {
+        out |= live[pc + len];
+      }
+    } else if (op != OP_RET && op != OP_RETNIL) {
+      if (pc + len < bc_len) {
+        out |= live[pc + len];
+      }
+    }
+    uint64_t use = 0;
+    for (uint32_t r = 0; r < nregs; r++) {
+      if (bc_uses_reg(op, c, r)) {
+        use |= 1ull << r;
+      }
+    }
+    uint64_t def = 0;
+    int d = bc_dst_reg(op, c);
+    if (d >= 0 && (uint32_t)d < nregs) {
+      def |= 1ull << d;
+    }
+    live[pc] = use | (out & ~def);
+  }
+  free(pcs);
+  return live;
+}
+
+/*
  * Qualify a simple self-recursive raw-memory function for the dedicated
  * native fast entry: arguments in w0..w3, decoded raw base/len in
  * x22/w23, locals in a native stack slot array (x20), no per-recursion VM
@@ -4881,6 +5429,7 @@ static bool fast_qualify(JE *e) {
     free(may);
     return false;
   }
+  e->fast_skip_nilfill = fast_nilfill_elidable(e);
   /*
    * Forward may-alias dataflow (DAG: all branches are forward).  A register
    * that may hold the raw wrapper may only be moved, used as an array base
@@ -4990,6 +5539,27 @@ static bool fast_qualify(JE *e) {
       }
     }
     pc += (uint32_t)len;
+  }
+  if (ok && ek == NUM_INT29) {
+    e->fast_unboxed = fast_analyze_unboxed(e, may);
+    if (e->fast_unboxed) {
+      e->fast_targets = malloc((size_t)bc_len + 1u);
+      e->fast_live = fast_build_liveness(e);
+      if (e->fast_targets && e->fast_live) {
+        memcpy(e->fast_targets, targets, (size_t)bc_len + 1u);
+        e->fast_skip_nilfill = true;
+      } else {
+        e->fast_unboxed = false;
+        free(e->fast_unboxed_wrap);
+        free(e->fast_unboxed_bool);
+        free(e->fast_targets);
+        free(e->fast_live);
+        e->fast_unboxed_wrap = NULL;
+        e->fast_unboxed_bool = NULL;
+        e->fast_targets = NULL;
+        e->fast_live = NULL;
+      }
+    }
   }
   free(targets);
   free(may);
@@ -8726,10 +9296,20 @@ static void emit_fast_boundary_entry(JE *e) {
     emit_mov_w_imm(e, 23, 0);
   }
   emit_mov_w_imm(e, 24, 1);
-  for (uint32_t i = 1; i < fn->arity; i++) {
-    emit(e, enc_lsr_w(0, (int)(9u + i), 29));
-    emit(e, enc_cmp_w_imm(0, TJ_TAG_HEAP));
-    fast_bcond(e, CC_EQ);
+  if (e->fast_unboxed) {
+    for (uint32_t i = 1; i < fn->arity; i++) {
+      emit(e, enc_lsr_w(0, (int)(9u + i), 29));
+      emit(e, enc_cmp_w_imm(0, TJ_TAG_INT));
+      fast_bcond(e, CC_NE);
+      emit(e, enc_lsl_w((int)(9u + i), (int)(9u + i), 3));
+      emit(e, enc_asr_w((int)(9u + i), (int)(9u + i), 3));
+    }
+  } else {
+    for (uint32_t i = 1; i < fn->arity; i++) {
+      emit(e, enc_lsr_w(0, (int)(9u + i), 29));
+      emit(e, enc_cmp_w_imm(0, TJ_TAG_HEAP));
+      fast_bcond(e, CC_EQ);
+    }
   }
   emit(e, enc_ldr_w(13, 19, (int)offsetof(VM, sp)));
   emit(e, enc_ldr_w(14, 19, (int)offsetof(VM, stack_cap)));
@@ -8751,6 +9331,10 @@ static void emit_fast_boundary_entry(JE *e) {
   }
   uint32_t call = emit(e, enc_bl());
   e->fast_boundary_call = call;
+  if (e->fast_unboxed) {
+    emit(e, enc_lsl_w(0, 0, 3));
+    emit(e, enc_lsr_w(0, 0, 3));
+  }
   /* Pop the single wrapper root slot and restore the caller's registers. */
   emit(e, enc_str_w(25, 19, (int)offsetof(VM, sp)));
   emit(e, enc_ldp_x(23, 24, 31, 32));
@@ -8774,15 +9358,18 @@ static void emit_fast_internal_entry(JE *e) {
   emit(e, enc_sub_sp_imm(frame));
   emit(e, enc_stp_x(20, 30, 31, 0));
   emit(e, enc_add_x_imm(20, 31, 16));
-  emit_mov_w_imm(e, 14, TJ_NIL);
-  uint32_t pairs = (uint32_t)fn->nregs / 2u;
-  for (uint32_t i = 0; i < pairs; i++) {
-    emit(e, enc_stp_w(14, 14, 20, (int)i * 8));
+  if (!e->fast_skip_nilfill && !e->fast_unboxed) {
+    emit_mov_w_imm(e, 14, TJ_NIL);
+    uint32_t pairs = (uint32_t)fn->nregs / 2u;
+    for (uint32_t i = 0; i < pairs; i++) {
+      emit(e, enc_stp_w(14, 14, 20, (int)i * 8));
+    }
+    if (fn->nregs & 1u) {
+      emit(e, enc_str_w(14, 20, (int)(fn->nregs - 1u) * 4));
+    }
   }
-  if (fn->nregs & 1u) {
-    emit(e, enc_str_w(14, 20, (int)(fn->nregs - 1u) * 4));
-  }
-  for (uint32_t i = 0; i < fn->arity; i++) {
+  uint32_t first_arg = e->fast_unboxed ? 1u : 0u;
+  for (uint32_t i = first_arg; i < fn->arity; i++) {
     emit(e, enc_str_w((int)i, 20, (int)i * 4));
   }
 }
@@ -8829,6 +9416,245 @@ static void emit_fast_boundary_fail(JE *e) {
   }
 }
 
+static void emit_fast_unboxed_range_check(JE *e, uint32_t cold, int rd) {
+  emit(e, enc_lsl_w(3, rd, 3));
+  emit(e, enc_asr_w(3, 3, 3));
+  emit(e, enc_cmp_w_reg(3, rd));
+  emit_cold_bcc(e, cold, CC_NE);
+}
+
+static int fast_u_load(JE *e, VLoc l, int scratch) {
+  if (l.kind == IR_LOC_REG) {
+    return l.reg;
+  }
+  emit(e, enc_ldr_w(scratch, 20, (int)l.slot * 4));
+  return scratch;
+}
+
+static int fast_u_dst(JE *e, VLoc d, int fallback_w) {
+  if (d.kind == IR_LOC_REG) {
+    return d.reg;
+  }
+  (void)e;
+  return fallback_w;
+}
+
+static void fast_u_store_dst(JE *e, VLoc d, int rd) {
+  if (d.kind != IR_LOC_REG) {
+    emit(e, enc_str_w(rd, 20, (int)d.slot * 4));
+  }
+}
+
+/* Binary int29 arithmetic / comparisons on native int32 slots. */
+static void emit_fast_unboxed_binop(JE *e, uint8_t op, VLoc dst, VLoc a,
+                                    VLoc b, int32_t resume_bc) {
+  uint32_t cold = cold_add(e, COLD_BINOP_HELPER, resume_bc);
+  if (e->oom) {
+    return;
+  }
+  int ra = fast_u_load(e, a, 0);
+  int rb = fast_u_load(e, b, 1);
+  int rd = fast_u_dst(e, dst, 2);
+  int ccond = cmp_cond_for_op(op);
+  if (ccond >= 0) {
+    emit(e, enc_cmp_w_reg(ra, rb));
+    emit(e, enc_cset_w(rd, ccond));
+    fast_u_store_dst(e, dst, rd);
+    return;
+  }
+  switch ((TjOp)op) {
+    case OP_ADD:
+      emit(e, enc_add_w_reg(rd, ra, rb));
+      break;
+    case OP_SUB:
+      emit(e, enc_sub_w_reg(rd, ra, rb));
+      break;
+    case OP_MUL: {
+      emit(e, enc_smull_x_w(2, ra, rb));
+      emit_mov_w_imm(e, 3, 0x10000000u);
+      emit(e, enc_add_x_reg(4, 2, 3, 0));
+      emit_mov_w_imm(e, 3, 0x1FFFFFFFu);
+      emit(e, enc_cmp_x_reg(4, 3));
+      emit_cold_bcc(e, cold, CC_HI);
+      if (rd != 2) {
+        emit(e, enc_mov_w(rd, 2));
+      }
+      break;
+    }
+    case OP_DIV:
+      emit_cold_cbz(e, cold, rb);
+      emit(e, enc_sdiv_w(rd, ra, rb));
+      break;
+    case OP_MOD:
+      emit_cold_cbz(e, cold, rb);
+      emit(e, enc_sdiv_w(3, ra, rb));
+      emit(e, enc_msub_w(rd, 3, rb, ra));
+      break;
+    default:
+      e->oom = true;
+      return;
+  }
+  if (op != OP_MUL) {
+    emit_fast_unboxed_range_check(e, cold, rd);
+  }
+  fast_u_store_dst(e, dst, rd);
+}
+
+static void emit_fast_unboxed_neg(JE *e, VLoc dst, VLoc src,
+                                  int32_t resume_bc) {
+  uint32_t cold = cold_add(e, COLD_BINOP_HELPER, resume_bc);
+  if (e->oom) {
+    return;
+  }
+  int ra = fast_u_load(e, src, 0);
+  int rd = fast_u_dst(e, dst, 2);
+  emit(e, enc_sub_w_reg(rd, 31, ra));
+  emit_fast_unboxed_range_check(e, cold, rd);
+  fast_u_store_dst(e, dst, rd);
+}
+
+static void emit_fast_unboxed_not(JE *e, VLoc dst, VLoc src,
+                                  bool src_is_bool) {
+  int ra = fast_u_load(e, src, 0);
+  int rd = fast_u_dst(e, dst, 2);
+  if (src_is_bool) {
+    emit(e, enc_cmp_w_imm(ra, 0));
+    emit(e, enc_cset_w(rd, CC_EQ));
+  } else {
+    /* Every non-wrapper integer value is truthy in TinyJIT. */
+    emit_mov_w_imm(e, rd, 0);
+  }
+  fast_u_store_dst(e, dst, rd);
+}
+
+static void emit_fast_unboxed_getidx(JE *e, VLoc dst, VLoc idx,
+                                     int32_t resume_bc) {
+  uint32_t cold = cold_add(e, COLD_GETIDX, resume_bc);
+  if (e->oom) {
+    return;
+  }
+  int ri = fast_u_load(e, idx, 0);
+  int rd = fast_u_dst(e, dst, 2);
+  emit(e, enc_cmp_w_imm(ri, 0));
+  emit_cold_bcc(e, cold, CC_LT);
+  bool slice = (e->hoist_kind & 0xF0u) == TJ_FB_RAW_SLICE_BASE;
+  if (slice) {
+    emit(e, enc_cmp_w_reg(ri, 23));
+    emit_cold_bcc(e, cold, CC_CS);
+  }
+  emit(e, enc_add_x_reg(1, 22, ri, 2));
+  emit(e, enc_ldr_w(rd, 1, 0));
+  emit(e, enc_lsl_w(rd, rd, 3));
+  emit(e, enc_asr_w(rd, rd, 3));
+  fast_u_store_dst(e, dst, rd);
+}
+
+static void emit_fast_unboxed_setidx(JE *e, VLoc idx, VLoc val,
+                                     int32_t resume_bc) {
+  uint32_t cold = cold_add(e, COLD_SETIDX, resume_bc);
+  if (e->oom) {
+    return;
+  }
+  int ri = fast_u_load(e, idx, 0);
+  emit(e, enc_cmp_w_imm(ri, 0));
+  emit_cold_bcc(e, cold, CC_LT);
+  bool slice = (e->hoist_kind & 0xF0u) == TJ_FB_RAW_SLICE_BASE;
+  if (slice) {
+    emit(e, enc_cmp_w_reg(ri, 23));
+    emit_cold_bcc(e, cold, CC_CS);
+  }
+  emit(e, enc_add_x_reg(1, 22, ri, 2));
+  int rv = fast_u_load(e, val, 1);
+  emit(e, enc_str_w(rv, 1, 0));
+}
+
+static void ir_plan_filter_fast_regs(IRPlan *plan) {
+  if (!plan || !plan->ok || !plan->events) {
+    return;
+  }
+  uint32_t out = 0;
+  for (uint32_t i = 0; i < plan->nevents; i++) {
+    IREvent ev = plan->events[i];
+    if (ev.reg >= 22u && ev.reg <= 28u) {
+      continue;
+    }
+    plan->events[out++] = ev;
+  }
+  plan->nevents = out;
+}
+
+/*
+ * Small block-local bytecode-slot cache for unboxed native-fast functions.
+ * Slots 0..nregs-1 are cached in caller-saved x9..x18; hot instructions keep
+ * intermediate values in registers, while branch/call boundaries flush dirty
+ * slots so the x20 native frame remains the canonical deopt image.
+ */
+static uint32_t fast_cache_used_regs(const VLoc *cur, uint32_t nregs) {
+  uint32_t used = 0;
+  for (uint32_t i = 0; i < nregs; i++) {
+    if (cur[i].kind == IR_LOC_REG) {
+      used |= 1u << (uint32_t)(cur[i].reg - 9u);
+    }
+  }
+  return used;
+}
+
+static void fast_cache_flush_mask(JE *e, const VLoc *cur, uint32_t nregs,
+                                  uint64_t *dirty, uint64_t mask) {
+  for (uint32_t i = 0; i < nregs; i++) {
+    if (((mask >> i) & 1u) && cur[i].kind == IR_LOC_REG &&
+        ((*dirty >> i) & 1u)) {
+      emit(e, enc_str_w((int)cur[i].reg, 20, (int)i * 4));
+      *dirty &= ~(1ull << i);
+    }
+  }
+}
+
+static void fast_cache_clear(VLoc *cur, uint32_t nregs, uint64_t *dirty) {
+  for (uint32_t i = 0; i < nregs; i++) {
+    cur[i] = vloc_slot((uint8_t)i);
+  }
+  *dirty = 0;
+}
+
+static VLoc fast_cache_dst(JE *e, VLoc *cur, uint32_t nregs,
+                           uint64_t *dirty, uint32_t dst,
+                           uint32_t *rr_cursor) {
+  if (dst >= nregs) {
+    return vloc_slot((uint8_t)dst);
+  }
+  if (cur[dst].kind == IR_LOC_REG) {
+    return cur[dst];
+  }
+  uint32_t used = fast_cache_used_regs(cur, nregs);
+  int reg = -1;
+  for (int r = 9; r <= 18; r++) {
+    if (!(used & (1u << (uint32_t)(r - 9)))) {
+      reg = r;
+      break;
+    }
+  }
+  if (reg < 0) {
+    for (uint32_t tries = 0; tries < nregs; tries++) {
+      uint32_t slot = (*rr_cursor)++ % nregs;
+      if (cur[slot].kind != IR_LOC_REG) {
+        continue;
+      }
+      reg = cur[slot].reg;
+      if ((*dirty >> slot) & 1u) {
+        emit(e, enc_str_w(reg, 20, (int)slot * 4));
+        *dirty &= ~(1ull << slot);
+      }
+      cur[slot] = vloc_slot((uint8_t)slot);
+      break;
+    }
+  }
+  if (reg < 0) {
+    return vloc_slot((uint8_t)dst);
+  }
+  return vloc_reg((uint8_t)reg, (uint8_t)dst);
+}
+
 static bool translate_function(JE *e, const IRPlan *plan) {
   VM *vm = e->vm;
   const Program *p = vm->prog;
@@ -8852,10 +9678,21 @@ static bool translate_function(JE *e, const IRPlan *plan) {
     cur[i] = vloc_slot((uint8_t)i);
   }
   uint32_t ev_cursor = 0;
+  uint64_t fast_dirty = 0;
+  uint32_t fast_rr = 0;
 
   while (pc < bc_len) {
     if (e->oom) {
       return false;
+    }
+    if (e->fast_unboxed && pc > 0 && e->fast_targets &&
+        e->fast_targets[pc]) {
+      uint64_t lm = e->fast_live ? e->fast_live[pc] : ~0ull;
+      fast_cache_flush_mask(e, cur, fn->nregs, &fast_dirty, lm);
+      fast_cache_clear(cur, fn->nregs, &fast_dirty);
+      if (e->oom) {
+        return false;
+      }
     }
     if (active_floop && pc >= active_floop->end_pc) {
       if (!emit_fmloop_exit_stubs(e, active_floop)) {
@@ -8932,10 +9769,18 @@ static bool translate_function(JE *e, const IRPlan *plan) {
     uint8_t dst_reg_ev = 0;
     ir_apply_pre_events(e, plan, &ev_cursor, ins_pc, cur, &dst_reg_ev);
     uint8_t op_dst = op_dst_slot(op, c);
-    VLoc dloc =
-        (dst_reg_ev && op_dst != 0xFF)
-            ? vloc_reg(dst_reg_ev, op_dst)
-            : vloc_slot(op_dst == 0xFF ? 0 : op_dst);
+    VLoc dloc;
+    if (e->fast_unboxed && op_dst != 0xFF && op != OP_CALL) {
+      dloc = fast_cache_dst(e, cur, fn->nregs, &fast_dirty, op_dst,
+                            &fast_rr);
+      if (e->oom) {
+        return false;
+      }
+    } else {
+      dloc = (dst_reg_ev && op_dst != 0xFF)
+                 ? vloc_reg(dst_reg_ev, op_dst)
+                 : vloc_slot(op_dst == 0xFF ? 0 : op_dst);
+    }
     /*
      * Store any intervals that end at this instruction before translating
      * it.  Cold slow paths resume at the next bytecode instruction and skip
@@ -8944,7 +9789,8 @@ static bool translate_function(JE *e, const IRPlan *plan) {
      */
     ir_apply_post_events(e, plan, &ev_cursor, ins_pc, cur);
     uint32_t cold_mark = e->ncolds;
-    RawFuseSite *fuse_add = fuse_find_add(e, ins_pc);
+    RawFuseSite *fuse_add =
+        e->fast_native ? NULL : fuse_find_add(e, ins_pc);
     if (fuse_add) {
       emit_raw_fused_capture(e, fuse_add, cur[c[2]], cur[c[3]], c[1],
                              (int32_t)(ins_pc + 4u));
@@ -8952,7 +9798,8 @@ static bool translate_function(JE *e, const IRPlan *plan) {
       pc += 4u;
       continue;
     }
-    RawFuseSite *fuse_acc = fuse_find_access(e, ins_pc);
+    RawFuseSite *fuse_acc =
+        e->fast_native ? NULL : fuse_find_access(e, ins_pc);
     if (fuse_acc) {
       uint32_t tmp = fuse_acc->is_set ? c[1] : c[2];
       VLoc idxv = cur[fuse_acc->is_set ? c[2] : c[3]];
@@ -8980,6 +9827,25 @@ static bool translate_function(JE *e, const IRPlan *plan) {
         uint32_t w0 = p->consts[ci * 2u];
         uint32_t w1 = p->consts[ci * 2u + 1u];
         if (w1 == UINT32_MAX) {
+          if (e->fast_unboxed) {
+            uint32_t sv;
+            if (w0 == TJ_TRUE) {
+              sv = 1;
+            } else if (w0 == TJ_FALSE) {
+              sv = 0;
+            } else {
+              uint32_t payload = w0 & TJ_PAYLOAD_MASK;
+              if (payload & (1u << 28)) {
+                payload |= ~TJ_PAYLOAD_MASK;
+              }
+              sv = payload;
+            }
+            int rd = fast_u_dst(e, dloc, 0);
+            emit_mov_w_imm(e, rd, sv);
+            fast_u_store_dst(e, dloc, rd);
+            pc += 4;
+            break;
+          }
           emit_mov_w_imm(e, 0, w0);
           emit_vstore(e, 0, dloc);
           pc += 4;
@@ -9010,6 +9876,16 @@ static bool translate_function(JE *e, const IRPlan *plan) {
         if (pc + 3 > bc_len) return false;
         uint32_t dst = c[1], src = c[2];
         if (!reg_ok(fn, dst) || !reg_ok(fn, src)) return false;
+        if (e->fast_unboxed) {
+          int rs = fast_u_load(e, cur[src], 0);
+          int rd = fast_u_dst(e, dloc, 1);
+          if (rd != rs) {
+            emit(e, enc_mov_w(rd, rs));
+          }
+          fast_u_store_dst(e, dloc, rd);
+          pc += 3;
+          break;
+        }
         emit_vload(e, 0, cur[src]);
         emit_vstore(e, 0, dloc);
         pc += 3;
@@ -9033,6 +9909,12 @@ static bool translate_function(JE *e, const IRPlan *plan) {
         }
         if (active_loop) {
           emit_spec_binop(e, op, dst, a, b, pc);
+          pc += 4;
+          break;
+        }
+        if (e->fast_unboxed) {
+          emit_fast_unboxed_binop(e, op, dloc, cur[a], cur[b],
+                                  (int32_t)(pc + 4));
           pc += 4;
           break;
         }
@@ -9165,6 +10047,11 @@ static bool translate_function(JE *e, const IRPlan *plan) {
           pc += 3;
           break;
         }
+        if (e->fast_unboxed) {
+          emit_fast_unboxed_neg(e, dloc, cur[src], (int32_t)(pc + 3));
+          pc += 3;
+          break;
+        }
         void *neg_stub = jit_get_numeric_neg_stub(vm);
         VLoc ls = cur[src];
         uint32_t cold_h = cold_add(e, COLD_NEG_HELPER, (int32_t)(pc + 3));
@@ -9206,6 +10093,16 @@ static bool translate_function(JE *e, const IRPlan *plan) {
         if (pc + 3 > bc_len) return false;
         uint32_t dst = c[1], src = c[2];
         if (!reg_ok(fn, dst) || !reg_ok(fn, src)) return false;
+        if (e->fast_unboxed) {
+          bool src_is_bool = false;
+          if (e->fast_unboxed_bool && pc <= e->bc_len) {
+            src_is_bool =
+                ((e->fast_unboxed_bool[pc] >> src) & 1u) != 0;
+          }
+          emit_fast_unboxed_not(e, dloc, cur[src], src_is_bool);
+          pc += 3;
+          break;
+        }
         emit_vload(e, 0, cur[src]);
         emit_mov_w_imm(e, 1, TJ_NIL);
         emit(e, enc_eor_w(1, 0, 1));
@@ -9221,6 +10118,14 @@ static bool translate_function(JE *e, const IRPlan *plan) {
         if (pc + 3 > bc_len) return false;
         int64_t target = (int64_t)pc + 3 + bc_i16(c + 1);
         if (target < 0 || target > (int64_t)bc_len) return false;
+        if (e->fast_unboxed) {
+          uint64_t lm = (e->fast_live && target < (int64_t)e->bc_len)
+                            ? e->fast_live[target]
+                            : ~0ull;
+          fast_cache_flush_mask(e, cur, fn->nregs, &fast_dirty, lm);
+          fast_cache_clear(cur, fn->nregs, &fast_dirty);
+          if (e->oom) return false;
+        }
         uint32_t br = e->len;
         emit(e, enc_b());
         if (active_floop) {
@@ -9244,6 +10149,34 @@ static bool translate_function(JE *e, const IRPlan *plan) {
         if (!reg_ok(fn, cond_reg)) return false;
         int64_t target = (int64_t)pc + 4 + bc_i16(c + 2);
         if (target < 0 || target > (int64_t)bc_len) return false;
+        if (e->fast_unboxed) {
+          bool cond_bool = false;
+          if (e->fast_unboxed_bool && pc <= e->bc_len) {
+            cond_bool =
+                ((e->fast_unboxed_bool[pc] >> cond_reg) & 1u) != 0;
+          }
+          uint64_t lm = (e->fast_live && target < (int64_t)e->bc_len)
+                            ? e->fast_live[target]
+                            : ~0ull;
+          fast_cache_flush_mask(e, cur, fn->nregs, &fast_dirty, lm);
+          if (e->oom) return false;
+          if (cond_bool) {
+            int rc = fast_u_load(e, cur[cond_reg], 0);
+            emit(e, enc_cmp_w_imm(rc, 0));
+            int cc = (op == OP_JZ) ? CC_EQ : CC_NE;
+            uint32_t br = e->len;
+            emit(e, enc_b_cond(cc));
+            fixup_bc(e, br, (int32_t)target, FIX_BCC, (uint8_t)cc);
+          } else if (op == OP_JNZ) {
+            /* Non-wrapper integers are always truthy. */
+            fast_cache_clear(cur, fn->nregs, &fast_dirty);
+            uint32_t br = e->len;
+            emit(e, enc_b());
+            fixup_bc(e, br, (int32_t)target, FIX_B, 0);
+          }
+          pc += 4;
+          break;
+        }
         emit_vload(e, 0, cur[cond_reg]);
         emit_mov_w_imm(e, 1, TJ_NIL);
         emit(e, enc_eor_w(1, 0, 1));
@@ -9273,16 +10206,32 @@ static bool translate_function(JE *e, const IRPlan *plan) {
               argc > (uint32_t)fn->nregs - base) {
             return false;
           }
-          emit(e, enc_mov_w(9, 25));
-          emit(e, enc_ldr_x(10, 19, (int)offsetof(VM, stack)));
-          emit(e, enc_add_x_reg(10, 10, 9, 2));
-          emit(e, enc_ldr_w(0, 10, 0));
-          for (uint32_t i = 1; i < argc; i++) {
-            emit(e, enc_ldr_w((int)i, 20, (int)(base + i) * 4));
+          if (e->fast_unboxed) {
+            uint32_t resume_pc = pc + 6u;
+            uint64_t lm = (e->fast_live && resume_pc < e->bc_len)
+                              ? e->fast_live[resume_pc]
+                              : ~0ull;
+            fast_cache_flush_mask(e, cur, fn->nregs, &fast_dirty, lm);
+            if (e->oom) return false;
+            for (uint32_t i = 1; i < argc; i++) {
+              emit_vload(e, (int)i, cur[base + i]);
+            }
+            uint32_t call = emit(e, enc_bl());
+            fixup_local(e, call, e->fast_internal_idx, FIX_BL);
+            fast_cache_clear(cur, fn->nregs, &fast_dirty);
+            emit(e, enc_mov_w(9, 0));
+            dloc = vloc_reg(9, (uint8_t)dst);
+          } else {
+            emit(e, enc_ldr_x(0, 19, (int)offsetof(VM, stack)));
+            emit(e, enc_add_x_reg(10, 0, 25, 2));
+            emit(e, enc_ldr_w(0, 10, 0));
+            for (uint32_t i = 1; i < argc; i++) {
+              emit_vload(e, (int)i, cur[base + i]);
+            }
+            uint32_t call = emit(e, enc_bl());
+            fixup_local(e, call, e->fast_internal_idx, FIX_BL);
+            emit_vstore(e, 0, dloc);
           }
-          uint32_t call = emit(e, enc_bl());
-          fixup_local(e, call, e->fast_internal_idx, FIX_BL);
-          emit(e, enc_str_w(0, 20, (int)dst * 4));
           pc += 6;
           break;
         }
@@ -9383,7 +10332,7 @@ static bool translate_function(JE *e, const IRPlan *plan) {
           kind_brs[nkind++] = e->len;
           emit(e, enc_b_cond(CC_EQ));
           emit(e, enc_cmp_w_imm(4, HJ_OBJECT));
-          kind_brs[nkind++] = e->len;
+          uint32_t obj_kind_br = e->len;
           emit(e, enc_b_cond(CC_EQ));
           emit(e, enc_cmp_w_imm(4, HJ_MAP));
           kind_brs[nkind++] = e->len;
@@ -9409,10 +10358,31 @@ static bool translate_function(JE *e, const IRPlan *plan) {
           fixup_local(e, elem_ok_br, len_ok, FIX_BCC);
           emit(e, enc_lsl_w(5, 3, 5));
           emit(e, enc_lsr_w(5, 5, 5));
-          emit_vstore(e, 5, dloc);
           for (uint32_t i = 0; i < nkind; i++) {
             fixup_local(e, kind_brs[i], len_ok, FIX_BCC);
           }
+          emit_vstore(e, 5, dloc);
+          uint32_t len_done_br = e->len;
+          emit(e, enc_b());
+
+          uint32_t obj_len_idx = e->len;
+          fixup_local(e, obj_kind_br, obj_len_idx, FIX_BCC);
+          emit(e, enc_lsl_w(5, 3, 5));
+          emit(e, enc_lsr_w(5, 5, 31));
+          uint32_t obj_legacy_br = e->len;
+          emit(e, enc_cbz_w(5));
+          emit(e, enc_ubfm_w(5, 3, 24, 25));
+          uint32_t obj_len_done = e->len;
+          emit(e, enc_b());
+          uint32_t obj_legacy = e->len;
+          fixup_local(e, obj_legacy_br, obj_legacy, FIX_CBZ);
+          emit(e, enc_lsl_w(5, 3, 5));
+          emit(e, enc_lsr_w(5, 5, 5));
+          uint32_t obj_len_store = e->len;
+          fixup_local(e, obj_len_done, obj_len_store, FIX_B);
+          emit_vstore(e, 5, dloc);
+          uint32_t len_done = e->len;
+          fixup_local(e, len_done_br, len_done, FIX_B);
           pc += 6;
           break;
         }
@@ -9604,12 +10574,14 @@ static bool translate_function(JE *e, const IRPlan *plan) {
             slots > (uint64_t)fn->nregs - base) {
           return false;
         }
-        if (op == OP_OBJ && count == 2u) {
+        if (op == OP_OBJ && count == 2u &&
+            p->nkeys <= HJ_OBJECT_COMPACT_MAX_KEYS) {
           /*
-           * Fast path for the very common 2-field record / tree node:
-           * header, one packed key word, two aligned value words = 4 cells.
-           * If the bump region is full, fall back to the helper (which may
-           * collect and grow the heap).
+           * Fast path for the very common 2-field fixed-shape object:
+           * both 12-bit key ids are packed into the header, so the object
+           * is only 3 cells (header + two values = 12 B) rather than 4
+           * cells. If either the old-gen free list or young bump region is
+           * exhausted, fall back to the helper (which may collect/grow).
            */
           uint32_t cold =
               cold_add(e, COLD_MAKE_OBJ, (int32_t)(pc + 4));
@@ -9618,35 +10590,36 @@ static bool translate_function(JE *e, const IRPlan *plan) {
           cb->a = (uint8_t)base;
           cb->b = (uint8_t)count;
           cb->c = (uint8_t)dst;
-          uint32_t header2 = ((uint32_t)HJ_OBJECT << HJ_KIND_SHIFT) | 2u;
+          uint32_t header2 = ((uint32_t)HJ_OBJECT << HJ_KIND_SHIFT) |
+                             HJ_OBJECT_COMPACT | (2u << 24);
           /* Load the pair keys and values once for both fast paths. */
-          emit(e, enc_ldrh_w(4, 20, (int)base * 4));
-          emit(e, enc_ldrh_w(5, 20, (int)(base + 2u) * 4));
+          emit(e, enc_ldr_w(4, 20, (int)base * 4));
+          emit(e, enc_ldr_w(5, 20, (int)(base + 2u) * 4));
           emit(e, enc_ldr_w(6, 20, (int)(base + 1u) * 4));
           emit(e, enc_ldr_w(7, 20, (int)(base + 3u) * 4));
+          emit(e, enc_lsl_w(8, 4, 12));
+          emit(e, enc_orr_w(8, 8, 5));
+          emit_mov_w_imm(e, 3, header2);
+          emit(e, enc_orr_w(3, 3, 8));
 
-          /* Prefer reusing an old-generation 4-cell free block. */
-          emit(e, enc_ldr_w(0, 19, (int)offsetof(VM, small_free4)));
+          /* Prefer reusing an old-generation 3-cell free block. */
+          emit(e, enc_ldr_w(0, 19, (int)offsetof(VM, small_free3)));
           emit(e, enc_cmn_w_imm(0, 1));
           uint32_t to_bump = e->len;
           emit(e, enc_b_cond(CC_EQ));
 
           emit(e, enc_ldr_x(1, 19, (int)offsetof(VM, heap)));
           emit(e, enc_add_x_reg(2, 1, 0, 2));
-          emit(e, enc_ldr_w(3, 2, 4));
-          emit(e, enc_str_w(3, 19, (int)offsetof(VM, small_free4)));
-          emit_mov_w_imm(e, 3, header2);
+          emit(e, enc_ldr_w(9, 2, 4));
+          emit(e, enc_str_w(9, 19, (int)offsetof(VM, small_free3)));
           emit(e, enc_str_w(3, 2, 0));
-          emit(e, enc_lsl_w(8, 5, 16));
-          emit(e, enc_orr_w(8, 4, 8));
-          emit(e, enc_str_w(8, 2, 4));
-          emit(e, enc_str_w(6, 2, 8));
-          emit(e, enc_str_w(7, 2, 12));
-          emit(e, enc_ldr_w(3, 19, (int)offsetof(VM, heap_allocs)));
-          emit(e, enc_add_w_imm(3, 3, 1));
-          emit(e, enc_str_w(3, 19, (int)offsetof(VM, heap_allocs)));
-          emit_mov_w_imm(e, 8, TJ_TAG_HEAP << TJ_TAG_SHIFT);
-          emit(e, enc_orr_w(0, 0, 8));
+          emit(e, enc_str_w(6, 2, 4));
+          emit(e, enc_str_w(7, 2, 8));
+          emit(e, enc_ldr_w(9, 19, (int)offsetof(VM, heap_allocs)));
+          emit(e, enc_add_w_imm(9, 9, 1));
+          emit(e, enc_str_w(9, 19, (int)offsetof(VM, heap_allocs)));
+          emit_mov_w_imm(e, 9, TJ_TAG_HEAP << TJ_TAG_SHIFT);
+          emit(e, enc_orr_w(0, 0, 9));
           emit(e, enc_str_w(0, 20, (int)dst * 4));
           uint32_t done_br = e->len;
           emit(e, enc_b());
@@ -9655,19 +10628,19 @@ static bool translate_function(JE *e, const IRPlan *plan) {
           uint32_t bump_idx = e->len;
           fixup_local(e, to_bump, bump_idx, FIX_BCC);
           emit(e, enc_ldr_w(0, 19, (int)offsetof(VM, heap_used)));
-          emit(e, enc_add_w_imm(1, 0, 4));
+          emit(e, enc_add_w_imm(1, 0, 3));
           emit(e, enc_ldr_w(2, 19, (int)offsetof(VM, gc_young_limit)));
           emit(e, enc_cmp_w_reg(1, 2));
           emit_cold_bcc(e, cold, CC_HI);
           emit(e, enc_ldr_x(3, 19, (int)offsetof(VM, heap)));
-          emit(e, enc_add_x_reg(8, 3, 0, 2));
-          emit_mov_w_imm(e, 3, header2);
-          emit(e, enc_str_w(3, 8, 0));
-          emit(e, enc_lsl_w(3, 5, 16));
-          emit(e, enc_orr_w(3, 4, 3));
-          emit(e, enc_str_w(3, 8, 4));
-          emit(e, enc_str_w(6, 8, 8));
-          emit(e, enc_str_w(7, 8, 12));
+          emit(e, enc_add_x_reg(9, 3, 0, 2));
+          emit_mov_w_imm(e, 8, header2);
+          emit(e, enc_lsl_w(4, 4, 12));
+          emit(e, enc_orr_w(8, 8, 4));
+          emit(e, enc_orr_w(8, 8, 5));
+          emit(e, enc_str_w(8, 9, 0));
+          emit(e, enc_str_w(6, 9, 4));
+          emit(e, enc_str_w(7, 9, 8));
           emit(e, enc_str_w(1, 19, (int)offsetof(VM, heap_used)));
           emit(e, enc_ldr_w(2, 19, (int)offsetof(VM, heap_allocs)));
           emit(e, enc_add_w_imm(2, 2, 1));
@@ -9708,6 +10681,12 @@ static bool translate_function(JE *e, const IRPlan *plan) {
           pc += 4;
           break;
         }
+        if (e->fast_unboxed) {
+          emit_fast_unboxed_getidx(e, dloc, cur[idx],
+                                   (int32_t)(pc + 4));
+          pc += 4;
+          break;
+        }
         emit_getidx_fast(e, dloc, cur[arr], cur[idx],
                          (int32_t)(pc + 4));
         pc += 4;
@@ -9723,6 +10702,12 @@ static bool translate_function(JE *e, const IRPlan *plan) {
           LoopSite *site = loop_find_site(active_loop, pc);
           if (!site) return false;
           emit_spec_setidx(e, site, idx, val);
+          pc += 4;
+          break;
+        }
+        if (e->fast_unboxed) {
+          emit_fast_unboxed_setidx(e, cur[idx], cur[val],
+                                   (int32_t)(pc + 4));
           pc += 4;
           break;
         }
@@ -9906,13 +10891,24 @@ static bool translate_function(JE *e, const IRPlan *plan) {
     }
     cold_snapshot_spills(e, cold_mark, cur, fn->nregs);
     if (op_dst != 0xFF) {
-      cur[op_dst] = (dst_reg_ev && op_dst != 0xFF)
-                        ? dloc
-                        : vloc_slot(op_dst);
+      if (e->fast_unboxed && dloc.kind == IR_LOC_REG) {
+        cur[op_dst] = dloc;
+        fast_dirty |= 1ull << op_dst;
+      } else {
+        cur[op_dst] = (dst_reg_ev && op_dst != 0xFF)
+                          ? dloc
+                          : vloc_slot(op_dst);
+      }
     }
     if (op == OP_JZ || op == OP_JNZ || op == OP_JMP ||
         op == OP_RET || op == OP_RETNIL) {
-      ir_reset_locs(cur, fn->nregs);
+      if (e->fast_unboxed) {
+        if (op == OP_RET || op == OP_RETNIL) {
+          fast_cache_clear(cur, fn->nregs, &fast_dirty);
+        }
+      } else {
+        ir_reset_locs(cur, fn->nregs);
+      }
     }
   }
   if (e->oom) {
@@ -10085,6 +11081,7 @@ static uint64_t jit_abi_sig(void) {
       offsetof(VM, heap_allocs),
       offsetof(VM, heap_peak_used),
       offsetof(VM, small_free2),
+      offsetof(VM, small_free3),
       offsetof(VM, small_free4),
       offsetof(VM, gc_young_limit),
       offsetof(VM, cold_stubs),
@@ -10659,10 +11656,46 @@ bool tj_jit_compile(VM *vm, uint32_t fid, int32_t osr_bc) {
   analyze_raw_hoist(&e);
   analyze_raw_fuse(&e);
   e.fast_native = (osr_bc < 0) && fast_qualify(&e);
-  IRExcludeRange *ex = NULL;
+  IRExcludeRange exstack[8];
+  IRExcludeRange *ex = exstack;
   bool ex_heap = false;
+  bool ex_failed = false;
   IRPlan plan;
   memset(&plan, 0, sizeof(plan));
+  uint32_t nex = e.fast_native ? 0u : (e.nloops + e.nfloops + e.nfuse);
+  if (nex > 8u) {
+    ex = malloc((size_t)nex * sizeof(IRExcludeRange));
+    if (ex) {
+      ex_heap = true;
+    } else {
+      ex_failed = true;
+      ex = exstack;
+      nex = 0;
+    }
+  }
+  for (uint32_t i = 0; i < nex; i++) {
+    if (i < e.nloops) {
+      ex[i].header = e.loops[i].header;
+      ex[i].end_pc = e.loops[i].end_pc;
+    } else if (i < e.nloops + e.nfloops) {
+      FLoopSpec *fl = &e.floops[i - e.nloops];
+      ex[i].header = fl->header;
+      ex[i].end_pc = fl->end_pc;
+    } else {
+      RawFuseSite *fs = &e.fuse_sites[i - e.nloops - e.nfloops];
+      ex[i].header = fs->add_pc;
+      ex[i].end_pc = fs->access_pc + 4u;
+    }
+  }
+  if (!e.fast_native && !ex_failed &&
+      !ir_build_plan(e.bc, e.bc_len, fn,
+                     tj_vm_feedback(vm, fid, false), ex, nex, fid,
+                     vm->cfg.dump_ir, stderr, &plan)) {
+    memset(&plan, 0, sizeof(plan));
+  }
+  if (e.fast_native && plan.ok) {
+    ir_plan_filter_fast_regs(&plan);
+  }
   if (e.fast_native) {
     e.fast_frame_bytes =
         16u + (((uint32_t)fn->nregs * 4u + 15u) & ~15u);
@@ -10683,41 +11716,6 @@ bool tj_jit_compile(VM *vm, uint32_t fid, int32_t osr_bc) {
     }
     e.saved_dreg_pairs = (uint8_t)((max_dreg + 1u) / 2u);
     e.dreg_save_bytes = (uint32_t)e.saved_dreg_pairs * 16u;
-
-    IRExcludeRange exstack[8];
-    ex = exstack;
-    bool ex_failed = false;
-    uint32_t nex = e.nloops + e.nfloops + e.nfuse;
-    if (nex > 8u) {
-      ex = malloc((size_t)nex * sizeof(IRExcludeRange));
-      if (ex) {
-        ex_heap = true;
-      } else {
-        ex_failed = true;
-        ex = exstack;
-        nex = 0;
-      }
-    }
-    for (uint32_t i = 0; i < nex; i++) {
-      if (i < e.nloops) {
-        ex[i].header = e.loops[i].header;
-        ex[i].end_pc = e.loops[i].end_pc;
-      } else if (i < e.nloops + e.nfloops) {
-        FLoopSpec *fl = &e.floops[i - e.nloops];
-        ex[i].header = fl->header;
-        ex[i].end_pc = fl->end_pc;
-      } else {
-        RawFuseSite *fs = &e.fuse_sites[i - e.nloops - e.nfloops];
-        ex[i].header = fs->add_pc;
-        ex[i].end_pc = fs->access_pc + 4u;
-      }
-    }
-    if (!ex_failed &&
-        !ir_build_plan(e.bc, e.bc_len, fn,
-                       tj_vm_feedback(vm, fid, false), ex, nex, fid,
-                       vm->cfg.dump_ir, stderr, &plan)) {
-      memset(&plan, 0, sizeof(plan));
-    }
     e.save_mask = (uint8_t)((e.hoist_valid ? 0x07u : 0u) |
                             (plan.ok ? plan.callee_saved_mask : 0u));
     uint32_t callee_bytes =
@@ -10775,6 +11773,10 @@ bool tj_jit_compile(VM *vm, uint32_t fid, int32_t osr_bc) {
   free(e.bc_map);
   free(e.hoist_sites);
   free(e.fuse_sites);
+  free(e.fast_unboxed_wrap);
+  free(e.fast_unboxed_bool);
+  free(e.fast_targets);
+  free(e.fast_live);
   free(e.fixups);
   free(e.relocs);
   cold_free(&e);
@@ -10784,6 +11786,7 @@ bool tj_jit_compile(VM *vm, uint32_t fid, int32_t osr_bc) {
     free(ex);
   }
   ir_plan_free(&plan);
+  tj_release_allocator_pages();
   return (rt->flags & F_COMPILED) != 0;
 }
 

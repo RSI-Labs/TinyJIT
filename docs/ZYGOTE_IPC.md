@@ -135,7 +135,7 @@ Preload must leave no active background resources:
 
 ### Raw Memory (`raw_ptr<T>` / `raw_slice<T>`) in Zygote
 
-`raw_alloc<T>` underlying `calloc` memory and the GC-heap 4-cell raw wrapper are
+`raw_alloc<T>` underlying zeroed host memory (`calloc`/large anonymous `mmap`) and the GC-heap 4-cell raw wrapper are
 ordinary pages in a process address space:
 
 - Buffers created in preload via `raw_alloc`/`raw_slice_from_address` are

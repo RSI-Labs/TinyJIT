@@ -56,7 +56,8 @@ preview_1 为编译期 `import` 增加了两级缓存，目标是在不改变语
 | `--cache-socket SOCKET` | 先从 daemon 获取 artifact 并 mmap，同时启用 Scheme C JIT native code cache；连接/校验失败时自动回退本地编译 |
 | `--cache-stats SOCKET` | 以 JSON 打印 daemon 版本、模块 artifact 和 JIT blob 的命中/未命中/编译/失效/淘汰/字节/条目数 |
 | `--cache-max-bytes N` | daemon 模式下分别限制 module artifact LRU 与 JIT blob LRU 的字节数；客户端模式下限制 Phase 1 源缓存字节数（未指定时 daemon 默认每个 LRU 64 MiB，Phase 1 默认 16 MiB） |
-| `--cache-dir DIR` | daemon 持久化 artifact 目录；文件用 `<key-hash>.tjma`、0600、临时文件+原子 rename 写入；重启后按 artifact hash + 依赖 stat 验证直接命中 |
+| `--cache-dir DIR` | daemon 持久化缓存目录；模块 artifact 用 `<key-hash>.tjma`，JIT native blob 用 `<key-hash>.tjmb`，均 0600、临时文件+原子 rename 写入；重启后 artifact 按 hash + 依赖 stat 校验，JIT blob 按 key + blob hash/layout 校验 |
+| `--jit-warmup` | 入口运行前预热编译所有可编译函数；与 `--cache-socket --cache-dir` 搭配可预热 `.tjmb`，使后续启动在执行前直接命中持久化共享 native code |
 | `--cache-compile-jobs N` | daemon 最大并发编译子进程数（默认 1、范围 1–16；默认 1 保持内存峰值最低） |
 | `--cache-verify` | 客户端强制完整重算 artifact FNV-1a hash；默认信任同用户 0600 socket daemon，仅校验 header/ranges/deps stat |
 | `--compile-artifact OUT` | 将源文件及其 import 展开后编译并序列化为预编译 artifact 文件 |
@@ -387,7 +388,8 @@ GET 重新编译；客户端侧的 `tj_module_artifact_deps_fresh()` 也会再�
   客户端侧再次校验；
 * 默认的 memfd/匿名临时 artifact 不主动落盘；macOS 临时文件在创建后立即 unlink，
   daemon 退出后 inode 由内核回收；启用 `--cache-dir` 时 artifact 原子写入用户指定
-  缓存目录（0600 文件，加载时仍校验完整 hash 与依赖 stat）；
+  缓存目录（`.tjma`），JIT blob 以 `.tjmb` 一并原子写入（0600 文件，加载时仍校验
+  完整 hash/key/layout）；
 * 不要将 daemon socket 放在其他用户可写的共享目录中（0600 只保护 socket 文件
   本身，父目录权限仍应由宿主控制）。
 
@@ -552,8 +554,10 @@ codegen CPU。
 * 默认快速客户端校验信任同用户 0600 socket 的 daemon（校验 header/ranges/
   deps hash，不再重扫所有 payload 字节）；需要端到端字节完整性时使用
   `--cache-verify`；磁盘 cache 载入和 `--artifact`/公开 open API 始终完整校验；
-* `--cache-dir` 只持久化 `ModuleArtifact`（不持久化 JIT native code）；磁盘
-  缓存文件按内容/请求 key hash 命名，不会在同一目录自动跨版本清理旧文件；
+* `--cache-dir` 同时持久化 `ModuleArtifact`（`.tjma`）与 Scheme C JIT native
+  blob（`.tjmb`）；JIT `JIT_GET` 内存未命中时回退读取并校验持久化 `.tjmb` fd，
+  `JIT_PUT` 采纳时原子写入 `.tjmb`；文件按 key hash（0600）命名，不会在同一目录
+  自动跨版本清理旧文件；
 * `--artifact` 运行的是已序列化 bytecode，默认不再 stat 原依赖源文件（适合
   分发/预编译）；需要源依赖校验时使用 daemon/`--cache-socket` 路径；
 * artifact 版本/magic/layout 变更需提升 `TJ_ARTIFACT_VERSION`；当前不提供
@@ -564,7 +568,8 @@ codegen CPU。
   cold/numeric stub 打包为单个 `STPK` 特殊 blob 共享；若平台拒绝共享可执行映射，
   仍自动退回本地映射；
 * macOS 通过 `mmap(PROT_READ)+mprotect(PROT_READ|PROT_EXEC)` 实现共享执行页；若
-  平台策略拒绝，自动退化为本地只读 blob 拷贝执行；JIT blob 不持久化到磁盘；
+  平台策略拒绝，自动退化为本地只读 blob 拷贝执行；启用 `--cache-dir` 时 JIT blob
+  也以 `.tjmb` 持久化（0600、原子 rename），daemon 重启后校验复用；
 * 共享可执行页要求 daemon 与客户端属于同一用户且遵守同一 ABI；daemon socket
   仍应放在受保护目录中。
 

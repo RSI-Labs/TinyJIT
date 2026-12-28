@@ -28,6 +28,7 @@ static void usage(FILE *out) {
       "Options:\n"
       "  --no-jit               run only the compact bytecode interpreter\n"
       "  --jit-threshold N      compile after N calls/loop backedges (default 64)\n"
+      "  --jit-warmup           precompile all eligible functions before entry\n"
       "  --arg N                pass an integer available as arg()/arg(i)\n"
       "  --str-arg S            pass a string available as str_arg()\n"
       "  --stats                print a runtime memory report to stderr\n"
@@ -603,6 +604,7 @@ int main(int argc, char **argv) {
   bool dump_bytecode = false;
   bool dump_jit_flag = false;
   bool dump_ir_flag = false;
+  bool jit_warmup = false;
   bool check_only = false;
   int32_t arg_values[TJ_MAX_ARGS];
   uint32_t nargs = 0;
@@ -647,6 +649,8 @@ int main(int argc, char **argv) {
       dump_jit_flag = true;
     } else if (strcmp(arg, "--dump-ir") == 0) {
       dump_ir_flag = true;
+    } else if (strcmp(arg, "--jit-warmup") == 0) {
+      jit_warmup = true;
     } else if (strcmp(arg, "--check") == 0) {
       check_only = true;
     } else if (strcmp(arg, "--zygote") == 0 ||
@@ -927,6 +931,7 @@ int main(int argc, char **argv) {
                             strcmp(path, "-") == 0 ? NULL : path,
                             compile_error, sizeof(compile_error));
     free(source);
+    tj_release_allocator_pages();
     if (!program) {
       fprintf(stderr, "%s: error: %s\n", path, compile_error);
       return 1;
@@ -944,6 +949,7 @@ int main(int argc, char **argv) {
   TjConfig cfg;
   memset(&cfg, 0, sizeof(cfg));
   cfg.enable_jit = !no_jit;
+  cfg.jit_warmup = jit_warmup;
   cfg.jit_threshold = threshold;
   cfg.nargs = nargs;
   for (uint32_t i = 0; i < nargs; i++) {

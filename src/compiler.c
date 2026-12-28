@@ -13,6 +13,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <unistd.h>
+
+#ifndef MAP_ANONYMOUS
+#define MAP_ANONYMOUS MAP_ANON
+#endif
 
 /* ========================================================================= */
 /* Small utilities                                                           */
@@ -22,6 +27,7 @@ typedef struct ArenaChunk {
   struct ArenaChunk *next;
   size_t cap;
   size_t used;
+  size_t map_bytes;
   unsigned char data[];
 } ArenaChunk;
 
@@ -47,6 +53,42 @@ static void *xrealloc(void *p, size_t n) {
   return q;
 }
 
+/*
+ * Parser/type-checker AST arenas are large temporary allocations.  Back each
+ * arena chunk with anonymous pages and munmap it after compilation instead of
+ * leaving 64 KiB malloc slabs resident for the lifetime of the process.
+ */
+static ArenaChunk *arena_chunk_new(size_t cap) {
+  size_t total = sizeof(ArenaChunk) + cap;
+  long ps = sysconf(_SC_PAGESIZE);
+  size_t page = ps > 0 ? (size_t)ps : 16384u;
+  size_t bytes = (total + page - 1u) & ~(page - 1u);
+  void *mem = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (mem != MAP_FAILED) {
+    ArenaChunk *c = (ArenaChunk *)mem;
+    c->next = NULL;
+    c->cap = cap;
+    c->used = 0;
+    c->map_bytes = bytes;
+    return c;
+  }
+  ArenaChunk *c = xmalloc(total);
+  c->next = NULL;
+  c->cap = cap;
+  c->used = 0;
+  c->map_bytes = 0;
+  return c;
+}
+
+static void arena_chunk_free(ArenaChunk *c) {
+  if (c->map_bytes) {
+    munmap(c, c->map_bytes);
+  } else {
+    free(c);
+  }
+}
+
 static void *arena_alloc(Arena *a, size_t n, size_t align) {
   if (align < 1) {
     align = 1;
@@ -66,9 +108,8 @@ static void *arena_alloc(Arena *a, size_t n, size_t align) {
   if (n + align > cap) {
     cap = n + align;
   }
-  c = xmalloc(sizeof(*c) + cap);
+  c = arena_chunk_new(cap);
   c->next = a->head;
-  c->cap = cap;
   c->used = n;
   a->head = c;
   /* data[] is at an alignment suitable for max_align_t, and offsets keep it. */
@@ -78,9 +119,8 @@ static void *arena_alloc(Arena *a, size_t n, size_t align) {
     size_t pad = align - skew;
     if (cap < pad + n) {
       size_t newcap = pad + n + 64;
-      ArenaChunk *nc = xmalloc(sizeof(*nc) + newcap);
+      ArenaChunk *nc = arena_chunk_new(newcap);
       nc->next = c->next;
-      nc->cap = newcap;
       nc->used = pad + n;
       a->head = nc;
       c = nc;
@@ -102,7 +142,7 @@ static void arena_free(Arena *a) {
   ArenaChunk *c = a->head;
   while (c) {
     ArenaChunk *next = c->next;
-    free(c);
+    arena_chunk_free(c);
     c = next;
   }
   a->head = NULL;
@@ -4083,6 +4123,8 @@ typedef struct PendingLambda {
   uint32_t ncap;
   bool in_module;
   Name module_name;
+  FnAst *owned_ast;
+  Name *owned_params;
 } PendingLambda;
 
 typedef struct ClassInfo {
@@ -4640,6 +4682,7 @@ typedef struct {
   uint8_t depth;
   uint8_t is_capture;
   uint8_t cap_idx;
+  uint8_t is_raw;
 } Local;
 
 typedef struct {
@@ -4787,6 +4830,7 @@ static void add_local(FC *fc, Name name, uint8_t reg, int line) {
   fc->locals[fc->nlocals].depth = fc->depth;
   fc->locals[fc->nlocals].is_capture = 0;
   fc->locals[fc->nlocals].cap_idx = 0;
+  fc->locals[fc->nlocals].is_raw = 0;
   fc->nlocals++;
 }
 
@@ -4802,6 +4846,7 @@ static void add_capture_local(FC *fc, Name name, uint8_t cap_idx) {
   l->depth = 0;
   l->is_capture = 1;
   l->cap_idx = cap_idx;
+  l->is_raw = 0;
 }
 
 static uint32_t add_patch(FC *fc, uint32_t operand_off, int line) {
@@ -7014,6 +7059,565 @@ static void compile_stmt_scoped(FC *fc, Stmt *s) {
   scope_leave(fc, m);
 }
 
+/* ------------------------------------------------------------------------- */
+/* True parallel loop lowering (isolated-VM worker pool tasks)               */
+/* ------------------------------------------------------------------------- */
+
+typedef struct {
+  Name *items;
+  uint32_t count;
+  uint32_t cap;
+} PNameList;
+
+static void pnl_add(PNameList *l, Name n) {
+  for (uint32_t i = 0; i < l->count; i++) {
+    if (name_eq(l->items[i].s, l->items[i].len, n.s, n.len)) {
+      return;
+    }
+  }
+  if (l->count == l->cap) {
+    uint32_t nc = l->cap ? l->cap * 2u : 8u;
+    l->items = xrealloc(l->items, (size_t)nc * sizeof(Name));
+    l->cap = nc;
+  }
+  l->items[l->count++] = n;
+}
+
+static bool pnl_has(const PNameList *l, Name n) {
+  for (uint32_t i = 0; i < l->count; i++) {
+    if (name_eq(l->items[i].s, l->items[i].len, n.s, n.len)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void par_collect_decls(Stmt *s, PNameList *l) {
+  if (!s) return;
+  switch (s->kind) {
+    case ST_LET:
+      pnl_add(l, s->as.let.name);
+      break;
+    case ST_FOR:
+      par_collect_decls(s->as.fors.init, l);
+      par_collect_decls(s->as.fors.body, l);
+      break;
+    case ST_FOREACH:
+      pnl_add(l, s->as.foreachs.var);
+      par_collect_decls(s->as.foreachs.body, l);
+      break;
+    case ST_IF:
+      par_collect_decls(s->as.ifs.then_s, l);
+      par_collect_decls(s->as.ifs.else_s, l);
+      break;
+    case ST_WHILE:
+      par_collect_decls(s->as.whiles.body, l);
+      break;
+    case ST_BLOCK:
+      for (uint32_t i = 0; i < s->as.block.count; i++) {
+        par_collect_decls(s->as.block.stmts[i], l);
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+static bool par_builtin_name_unsafe(Name n) {
+  static const char *unsafe[] = {
+      "print", "append", "map_set", "map_delete", "object_put",
+      "object_merge", "nested_set", "raw_free_memory", "write_file",
+      "append_file", "remove_file", "rename_file", "make_dir",
+      "remove_dir", "chdir", "env_set", "spawn", "pthread_spawn",
+      "pthread_join", "join", "resume", "send", "yield", "await",
+      "run_event_loop", "sleep_async", "task_done", "task_cancel",
+      "http_get", "http_post", "proc_spawn", "proc_wait",
+      "proc_try_wait", "proc_kill", "proc_run", "proc_start",
+      "proc_wait_handle", "proc_kill_handle", "tcp_listen",
+      "tcp_connect", "sock_accept", "sock_read", "sock_write",
+      "sock_close", "net_watch", "net_wait", "fd_read", "fd_write",
+      "fd_close", "sleep_ms"};
+  for (size_t i = 0; i < sizeof(unsafe) / sizeof(unsafe[0]); i++) {
+    size_t len = strlen(unsafe[i]);
+    if (name_eq(n.s, n.len, unsafe[i], (uint32_t)len)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool par_expr_safe(FC *fc, Expr *e, const PNameList *locals,
+                          Name protected_var, bool has_protected);
+
+static bool par_outer_raw(FC *fc, Name n) {
+  for (uint32_t i = fc->nlocals; i-- > 0;) {
+    Local *l = &fc->locals[i];
+    if (name_eq(l->name.s, l->name.len, n.s, n.len)) {
+      return l->is_raw != 0;
+    }
+  }
+  return false;
+}
+
+static bool par_expr_safe(FC *fc, Expr *e, const PNameList *locals,
+                          Name protected_var, bool has_protected) {
+  if (!e) return true;
+  switch (e->kind) {
+    case EX_INT:
+    case EX_FLOAT:
+    case EX_BOOL:
+    case EX_NIL:
+    case EX_STR:
+    case EX_IDENT:
+    case EX_REGEX:
+      return true;
+    case EX_UNARY:
+      return par_expr_safe(fc, e->as.unary.e, locals, protected_var,
+                           has_protected);
+    case EX_BINARY:
+      return par_expr_safe(fc, e->as.binary.l, locals, protected_var,
+                           has_protected) &&
+             par_expr_safe(fc, e->as.binary.r, locals, protected_var,
+                           has_protected);
+    case EX_CALL: {
+      if (par_builtin_name_unsafe(e->as.call.callee)) {
+        return false;
+      }
+      for (uint32_t i = 0; i < e->aux; i++) {
+        if (!par_expr_safe(fc, e->as.call.args[i], locals, protected_var,
+                           has_protected)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    case EX_INDEX:
+      return par_expr_safe(fc, e->as.index.base, locals, protected_var,
+                           has_protected) &&
+             par_expr_safe(fc, e->as.index.index, locals, protected_var,
+                           has_protected);
+    case EX_PROP:
+      return par_expr_safe(fc, e->as.prop.base, locals, protected_var,
+                           has_protected);
+    case EX_ARRAY:
+      for (uint32_t i = 0; i < e->as.array.count; i++) {
+        if (!par_expr_safe(fc, e->as.array.items[i], locals, protected_var,
+                           has_protected)) {
+          return false;
+        }
+      }
+      return true;
+    case EX_OBJECT:
+      for (uint32_t i = 0; i < e->aux; i++) {
+        if (e->as.object.key_exprs && e->as.object.key_exprs[i] &&
+            !par_expr_safe(fc, e->as.object.key_exprs[i], locals,
+                           protected_var, has_protected)) {
+          return false;
+        }
+        if (!par_expr_safe(fc, e->as.object.vals[i], locals, protected_var,
+                           has_protected)) {
+          return false;
+        }
+      }
+      return true;
+    case EX_ASSIGN: {
+      Expr *t = e->as.assign.target;
+      if (!t) return false;
+      if (t->kind == EX_IDENT) {
+        if (has_protected &&
+            name_eq(t->as.ident.s, t->as.ident.len, protected_var.s,
+                    protected_var.len)) {
+          return false;
+        }
+        if (!pnl_has(locals, t->as.ident)) {
+          return false;
+        }
+        return par_expr_safe(fc, e->as.assign.value, locals,
+                             protected_var, has_protected);
+      }
+      if (t->kind == EX_INDEX) {
+        if (!par_expr_safe(fc, t->as.index.index, locals, protected_var,
+                           has_protected) ||
+            !par_expr_safe(fc, e->as.assign.value, locals, protected_var,
+                           has_protected)) {
+          return false;
+        }
+        Expr *b = t->as.index.base;
+        if (b && b->kind == EX_IDENT) {
+          if (pnl_has(locals, b->as.ident) ||
+              par_outer_raw(fc, b->as.ident)) {
+            return true;
+          }
+        }
+        return false;
+      }
+      if (t->kind == EX_PROP) {
+        Expr *b = t->as.prop.base;
+        if (!b || b->kind != EX_IDENT || !pnl_has(locals, b->as.ident)) {
+          return false;
+        }
+        return par_expr_safe(fc, e->as.assign.value, locals,
+                             protected_var, has_protected);
+      }
+      return false;
+    }
+    case EX_SPREAD:
+      return false;
+    case EX_LAMBDA:
+    case EX_ASM:
+    case EX_AWAIT:
+    case EX_YIELD:
+    case EX_SPAWN:
+    case EX_CALLV:
+      return false;
+    default:
+      return false;
+  }
+}
+
+static bool par_stmt_safe(FC *fc, Stmt *s, const PNameList *locals,
+                          Name protected_var, bool has_protected) {
+  if (!s) return true;
+  switch (s->kind) {
+    case ST_EXPR:
+      return par_expr_safe(fc, s->as.expr, locals, protected_var,
+                           has_protected);
+    case ST_LET:
+      return par_expr_safe(fc, s->as.let.init, locals, protected_var,
+                           has_protected);
+    case ST_IF:
+      return par_expr_safe(fc, s->as.ifs.cond, locals, protected_var,
+                           has_protected) &&
+             par_stmt_safe(fc, s->as.ifs.then_s, locals, protected_var,
+                           has_protected) &&
+             par_stmt_safe(fc, s->as.ifs.else_s, locals, protected_var,
+                           has_protected);
+    case ST_WHILE:
+      return par_expr_safe(fc, s->as.whiles.cond, locals, protected_var,
+                           has_protected) &&
+             par_stmt_safe(fc, s->as.whiles.body, locals, protected_var,
+                           has_protected);
+    case ST_FOR: {
+      if (!par_stmt_safe(fc, s->as.fors.init, locals, protected_var,
+                         has_protected) ||
+          !par_expr_safe(fc, s->as.fors.cond, locals, protected_var,
+                         has_protected) ||
+          !par_expr_safe(fc, s->as.fors.update, locals, protected_var,
+                         has_protected)) {
+        return false;
+      }
+      Name nested = {NULL, 0};
+      bool has_nested = false;
+      if (s->as.fors.init && s->as.fors.init->kind == ST_LET) {
+        nested = s->as.fors.init->as.let.name;
+        has_nested = true;
+      }
+      return par_stmt_safe(fc, s->as.fors.body, locals,
+                           has_nested ? nested : protected_var,
+                           has_nested || has_protected);
+    }
+    case ST_FOREACH:
+      return par_expr_safe(fc, s->as.foreachs.iterable, locals,
+                           protected_var, has_protected) &&
+             par_stmt_safe(fc, s->as.foreachs.body, locals,
+                           s->as.foreachs.var, true);
+    case ST_BLOCK:
+      for (uint32_t i = 0; i < s->as.block.count; i++) {
+        if (!par_stmt_safe(fc, s->as.block.stmts[i], locals,
+                           protected_var, has_protected)) {
+          return false;
+        }
+      }
+      return true;
+    default:
+      return false;
+  }
+}
+
+static bool parallel_body_is_safe(FC *fc, Stmt *body, Name loop_var) {
+  PNameList locals;
+  memset(&locals, 0, sizeof(locals));
+  pnl_add(&locals, loop_var);
+  par_collect_decls(body, &locals);
+  bool ok = par_stmt_safe(fc, body, &locals, loop_var, true);
+  free(locals.items);
+  return ok;
+}
+
+static bool par_int_const(Expr *e, int64_t *out) {
+  if (!e || e->kind != EX_INT || num_kind_is_float_c(e->as.inum.kind)) {
+    return false;
+  }
+  if (e->as.inum.uval > (uint64_t)TJ_INT_MAX) {
+    return false;
+  }
+  *out = (int64_t)e->as.inum.uval;
+  return true;
+}
+
+static uint32_t compile_parallel_body_closure(FC *fc, Stmt *body,
+                                              Name param, uint8_t dst,
+                                              int line) {
+  CC *cc = fc->cc;
+  FnAst *fnast = calloc(1, sizeof(*fnast));
+  Name *params = calloc(1, sizeof(Name));
+  if (!fnast || !params) {
+    free(fnast);
+    free(params);
+    cerror(cc, line, "out of memory creating parallel loop closure");
+  }
+  fnast->line = line;
+  fnast->nparams = 1;
+  params[0] = param;
+  fnast->params = params;
+  fnast->body = body;
+
+  uint32_t ncap = 0;
+  Name *caps = fc->nlocals ? xmalloc((size_t)fc->nlocals * sizeof(Name)) : NULL;
+  Local **srcs = fc->nlocals
+                     ? xmalloc((size_t)fc->nlocals * sizeof(Local *))
+                     : NULL;
+  for (uint32_t i = fc->nlocals; i-- > 0;) {
+    Local *l = &fc->locals[i];
+    bool seen = false;
+    for (uint32_t j = 0; j < ncap; j++) {
+      if (name_eq(caps[j].s, caps[j].len, l->name.s, l->name.len)) {
+        seen = true;
+        break;
+      }
+    }
+    if (!seen) {
+      caps[ncap] = l->name;
+      srcs[ncap] = l;
+      ncap++;
+    }
+  }
+  if (ncap > 255u) {
+    cerror(cc, line, "too many captured variables for parallel loop");
+  }
+  uint32_t lfid = compile_lambda_function_ex(
+      cc, fnast, caps, ncap, fc->in_module, fc->module_name, line);
+  PendingLambda *pl = &cc->lambdas[cc->nlambdas - 1u];
+  pl->owned_ast = fnast;
+  pl->owned_params = params;
+  uint8_t mark = fc->reg_top;
+  uint8_t base = mark;
+  for (uint32_t i = 0; i < ncap; i++) {
+    (void)alloc_reg(fc, line);
+    Local *l = srcs[i];
+    if (l->is_capture) {
+      emit_byte(fc, OP_GETCAP);
+      emit_byte(fc, (uint8_t)(base + i));
+      emit_byte(fc, l->cap_idx);
+    } else {
+      emit_byte(fc, OP_MOV);
+      emit_byte(fc, (uint8_t)(base + i));
+      emit_byte(fc, l->reg);
+    }
+  }
+  emit_byte(fc, OP_CLOSURE);
+  emit_byte(fc, dst);
+  emit_byte(fc, base);
+  emit_byte(fc, (uint8_t)ncap);
+  emit_byte(fc, (uint8_t)(lfid & 0xFF));
+  emit_byte(fc, (uint8_t)(lfid >> 8));
+  reset_regs(fc, mark);
+  free(caps);
+  free(srcs);
+  return lfid;
+}
+
+static void emit_const_int_reg(FC *fc, uint8_t reg, int64_t v, int line) {
+  uint16_t ci = add_const_value(fc->cc, tj_make_int((int32_t)v), line);
+  emit_const_into(fc, reg, ci);
+}
+
+/*
+ * Emit dispatch/join around a closure: each iteration packs its argument in a
+ * one-element array, submits it to the shared pthread worker pool, records
+ * the handle, then joins all handles.  Worker VMs copy ordinary heap values
+ * by value while atomic handles and raw memory addresses remain shared.
+ */
+static void emit_parallel_worker_dispatch(FC *fc, Stmt *s, Stmt *body,
+                                          Name loop_var, bool range_mode,
+                                          int64_t start, int64_t end_excl,
+                                          int64_t step) {
+  CC *cc = fc->cc;
+  int line = s->line;
+  ScopeMark sm = scope_enter(fc);
+  uint8_t mark = fc->reg_top;
+  uint8_t seq = 0xFF;
+  if (!range_mode) {
+    seq = compile_expr(fc, s->as.foreachs.iterable);
+    if (seq != mark) {
+      cerror(cc, line,
+             "internal compiler error: parallel foreach iterable register");
+    }
+  }
+  uint8_t idx = alloc_reg(fc, line);
+  uint8_t lenr = alloc_reg(fc, line);
+  uint8_t stepr = alloc_reg(fc, line);
+  uint8_t fnr = alloc_reg(fc, line);
+  uint8_t hs = alloc_reg(fc, line);
+  uint8_t item = alloc_reg(fc, line);
+  uint8_t tmp = alloc_reg(fc, line);
+  uint8_t cmp = alloc_reg(fc, line);
+  uint8_t pos = alloc_reg(fc, line);
+  uint8_t cnt = alloc_reg(fc, line);
+  uint8_t nilr = alloc_reg(fc, line);
+  uint8_t oner = alloc_reg(fc, line);
+  compile_parallel_body_closure(fc, body, loop_var, fnr, line);
+  uint16_t nil_ci = add_const_value(cc, TJ_NIL, line);
+  emit_const_into(fc, nilr, nil_ci);
+  emit_const_int_reg(fc, oner, 1, line);
+  if (range_mode) {
+    int64_t count = 0;
+    if (end_excl > start) {
+      count = (end_excl - start + step - 1) / step;
+    }
+    emit_const_int_reg(fc, cnt, count, line);
+    emit_const_int_reg(fc, pos, 0, line);
+    emit_const_int_reg(fc, idx, start, line);
+    emit_const_int_reg(fc, lenr, end_excl, line);
+    emit_const_int_reg(fc, stepr, step, line);
+  } else {
+    emit_const_int_reg(fc, idx, 0, line);
+    uint8_t largs[1] = {seq};
+    emit_builtin_call_regs(fc, cnt, BI_LEN, largs, 1u, line);
+    (void)emit_byte(fc, OP_MOV);
+    (void)emit_byte(fc, lenr);
+    (void)emit_byte(fc, cnt);
+    emit_const_int_reg(fc, stepr, 1, line);
+  }
+  uint8_t aargs[2] = {cnt, nilr};
+  emit_builtin_call_regs(fc, hs, BI_ARRAY, aargs, 2u, line);
+  uint32_t test_pc = cc->p->code_len;
+  emit_byte(fc, OP_LT);
+  emit_byte(fc, cmp);
+  emit_byte(fc, idx);
+  emit_byte(fc, lenr);
+  uint32_t jexit = emit_jump(fc, OP_JZ, true, cmp, line);
+  if (!range_mode) {
+    uint8_t gargs[2] = {seq, idx};
+    emit_builtin_call_regs(fc, item, BI_SEQ_GET, gargs, 2u, line);
+    (void)emit_byte(fc, OP_ARRAY);
+    (void)emit_byte(fc, tmp);
+    (void)emit_byte(fc, item);
+    (void)emit_byte(fc, 1);
+  } else {
+    (void)emit_byte(fc, OP_ARRAY);
+    (void)emit_byte(fc, tmp);
+    (void)emit_byte(fc, idx);
+    (void)emit_byte(fc, 1);
+  }
+  uint8_t sargs[2] = {fnr, tmp};
+  emit_builtin_call_regs(fc, item, BI_PTHREAD_SPAWN, sargs, 2u, line);
+  uint8_t hpos = range_mode ? pos : idx;
+  (void)emit_byte(fc, OP_SETIDX);
+  (void)emit_byte(fc, hs);
+  (void)emit_byte(fc, hpos);
+  (void)emit_byte(fc, item);
+  if (range_mode) {
+    emit_byte(fc, OP_ADD);
+    emit_byte(fc, pos);
+    emit_byte(fc, pos);
+    emit_byte(fc, oner);
+  }
+  emit_byte(fc, OP_ADD);
+  emit_byte(fc, idx);
+  emit_byte(fc, idx);
+  emit_byte(fc, stepr);
+  emit_jump_to(fc, OP_JMP, test_pc, line);
+  patch_jump(fc, jexit, cc->p->code_len, line);
+
+  /* Drain every worker handle before resuming sequential execution. */
+  emit_const_int_reg(fc, idx, 0, line);
+  uint32_t join_test = cc->p->code_len;
+  emit_byte(fc, OP_LT);
+  emit_byte(fc, cmp);
+  emit_byte(fc, idx);
+  emit_byte(fc, cnt);
+  uint32_t jdone = emit_jump(fc, OP_JZ, true, cmp, line);
+  emit_byte(fc, OP_GETIDX);
+  emit_byte(fc, item);
+  emit_byte(fc, hs);
+  emit_byte(fc, idx);
+  uint8_t jargs[1] = {item};
+  emit_builtin_call_regs(fc, tmp, BI_JOIN, jargs, 1u, line);
+  emit_byte(fc, OP_ADD);
+  emit_byte(fc, idx);
+  emit_byte(fc, idx);
+  emit_byte(fc, oner);
+  emit_jump_to(fc, OP_JMP, join_test, line);
+  patch_jump(fc, jdone, cc->p->code_len, line);
+  scope_leave(fc, sm);
+  cc->p->funcs[fc->fid].reserved |= 8u;
+}
+
+typedef struct {
+  Name var;
+  int64_t start;
+  int64_t end_excl;
+  int64_t step;
+  bool ok;
+} ParallelRange;
+
+static ParallelRange parallel_range_info(Stmt *s) {
+  ParallelRange r;
+  memset(&r, 0, sizeof(r));
+  Stmt *init = s->as.fors.init;
+  Expr *cond = s->as.fors.cond;
+  Expr *upd = s->as.fors.update;
+  if (!init || init->kind != ST_LET || !cond || cond->kind != EX_BINARY ||
+      !upd || upd->kind != EX_ASSIGN || !upd->as.assign.target ||
+      upd->as.assign.target->kind != EX_IDENT ||
+      !upd->as.assign.value || upd->as.assign.value->kind != EX_BINARY) {
+    return r;
+  }
+  Name var = init->as.let.name;
+  int64_t start = 0;
+  if (!par_int_const(init->as.let.init, &start)) {
+    return r;
+  }
+  Expr *c = cond;
+  if (c->as.binary.op != BOP_LT && c->as.binary.op != BOP_LE) {
+    return r;
+  }
+  if (!c->as.binary.l || c->as.binary.l->kind != EX_IDENT ||
+      !name_eq(c->as.binary.l->as.ident.s, c->as.binary.l->as.ident.len,
+               var.s, var.len) ||
+      !name_eq(upd->as.assign.target->as.ident.s,
+               upd->as.assign.target->as.ident.len, var.s, var.len)) {
+    return r;
+  }
+  int64_t end = 0;
+  if (!par_int_const(c->as.binary.r, &end)) {
+    return r;
+  }
+  Expr *u = upd->as.assign.value;
+  if (u->as.binary.op != BOP_ADD || !u->as.binary.l ||
+      u->as.binary.l->kind != EX_IDENT ||
+      !name_eq(u->as.binary.l->as.ident.s, u->as.binary.l->as.ident.len,
+               var.s, var.len)) {
+    return r;
+  }
+  int64_t step = 0;
+  if (!par_int_const(u->as.binary.r, &step) || step <= 0 ||
+      end > (int64_t)TJ_INT_MAX) {
+    return r;
+  }
+  int64_t end_excl = end + (c->as.binary.op == BOP_LE ? 1 : 0);
+  if (end_excl > (int64_t)TJ_INT_MAX) {
+    return r;
+  }
+  r.var = var;
+  r.start = start;
+  r.end_excl = end_excl;
+  r.step = step;
+  r.ok = true;
+  return r;
+}
+
 static void compile_stmt(FC *fc, Stmt *s) {
   CC *cc = fc->cc;
   int line = s->line;
@@ -7047,6 +7651,12 @@ static void compile_stmt(FC *fc, Stmt *s) {
        */
       reset_regs(fc, (uint8_t)(rv + 1u));
       add_local(fc, s->as.let.name, rv, line);
+      Local *decl = find_local(fc, s->as.let.name);
+      if (decl && s->as.let.type && s->as.let.type->kind == TY_NAMED &&
+          s->as.let.type->name.len >= 4u &&
+          (memcmp(s->as.let.type->name.s, "raw_", 4u) == 0)) {
+        decl->is_raw = 1;
+      }
       break;
     }
     case ST_LET_PAT: {
@@ -7106,6 +7716,16 @@ static void compile_stmt(FC *fc, Stmt *s) {
       break;
     }
     case ST_FOR: {
+      if ((s->flags & ST_F_PARALLEL) && !fc->in_module) {
+        ParallelRange pr = parallel_range_info(s);
+        if (pr.ok &&
+            parallel_body_is_safe(fc, s->as.fors.body, pr.var)) {
+          emit_parallel_worker_dispatch(fc, s, s->as.fors.body, pr.var,
+                                        true, pr.start, pr.end_excl,
+                                        pr.step);
+          break;
+        }
+      }
       ScopeMark sm = scope_enter(fc);
       if (s->as.fors.init) {
         compile_stmt(fc, s->as.fors.init);
@@ -7154,6 +7774,14 @@ static void compile_stmt(FC *fc, Stmt *s) {
       break;
     }
     case ST_FOREACH: {
+      if ((s->flags & ST_F_PARALLEL) && !fc->in_module) {
+        Name lv = s->as.foreachs.var;
+        if (parallel_body_is_safe(fc, s->as.foreachs.body, lv)) {
+          emit_parallel_worker_dispatch(fc, s, s->as.foreachs.body, lv,
+                                        false, 0, 0, 0);
+          break;
+        }
+      }
       ScopeMark sm = scope_enter(fc);
       uint8_t mark = fc->reg_top;
       uint8_t seq = compile_expr(fc, s->as.foreachs.iterable);
@@ -7485,6 +8113,8 @@ static uint32_t compile_lambda_function_ex(CC *cc, FnAst *ast,
   pl->ncap = ncap;
   pl->in_module = in_module;
   pl->module_name = module_name;
+  pl->owned_ast = NULL;
+  pl->owned_params = NULL;
   return fid;
 }
 
@@ -12218,6 +12848,8 @@ static Program *tj_compile_core(const char *source, size_t length,
     compile_function_impl(&cc, pl.fid, pl.ast, true, pl.caps, pl.ncap,
                           pl.in_module, pl.module_name);
     free(pl.caps);
+    free(pl.owned_ast);
+    free(pl.owned_params);
   }
   free(cc.lambdas);
   cc.lambdas = NULL;

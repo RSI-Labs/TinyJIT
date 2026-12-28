@@ -207,7 +207,8 @@ static uint32_t object_word_count(VM *vm, uint32_t header, uint32_t off,
   } else if (kind == HJ_ARRAY) {
     words = hj_array_words(count);
   } else if (kind == HJ_OBJECT) {
-    words = hj_object_words(count);
+    words = hj_object_compact(header) ? 1u + hj_object_field_count(header)
+                                      : hj_object_words(count);
   } else if (kind == HJ_MAP) {
     /* Mutable map: header + backing array ref + pair count. */
     words = 3u;
@@ -358,8 +359,8 @@ static void gc_scan_object(GcCtx *gc, uint32_t cell) {
       gc_mark(gc, vm->heap[cell + 1u + i]);
     }
   } else if (kind == HJ_OBJECT) {
-    uint32_t key_cells = (count + 1u) / 2u;
-    TjValue *vals = vm->heap + cell + 1u + key_cells;
+    count = hj_object_field_count(hdr);
+    TjValue *vals = vm->heap + cell + hj_object_value_offset(hdr);
     for (uint32_t i = 0; i < count; i++) {
       gc_mark(gc, vals[i]);
     }
@@ -469,14 +470,13 @@ static uint32_t gc_scan_old_for_young(GcCtx *gc) {
     }
     uint32_t words = object_word_count(vm, hdr, off, limit);
     live_words += words;
-    uint32_t count = hj_count(hdr);
+    uint32_t count = hj_object_field_count(hdr);
     if (kind == HJ_ARRAY) {
       for (uint32_t i = 0; i < count; i++) {
         gc_mark(gc, vm->heap[off + 1u + i]);
       }
     } else if (kind == HJ_OBJECT) {
-      uint32_t key_cells = (count + 1u) / 2u;
-      TjValue *vals = vm->heap + off + 1u + key_cells;
+      TjValue *vals = vm->heap + off + hj_object_value_offset(hdr);
       for (uint32_t i = 0; i < count; i++) {
         gc_mark(gc, vals[i]);
       }
@@ -934,15 +934,14 @@ static bool heap_minor_gc(VM *vm) {
       continue;
     }
     uint32_t words = object_word_count(vm, hdr, off, ys);
-    uint32_t count = hj_count(hdr);
+    uint32_t count = hj_object_field_count(hdr);
     if (kind == HJ_ARRAY) {
       for (uint32_t i = 0; i < count; i++) {
         vm->heap[off + 1u + i] =
             minor_reloc_value(&mr, vm->heap[off + 1u + i]);
       }
     } else if (kind == HJ_OBJECT) {
-      uint32_t key_cells = (count + 1u) / 2u;
-      TjValue *vals = vm->heap + off + 1u + key_cells;
+      TjValue *vals = vm->heap + off + hj_object_value_offset(hdr);
       for (uint32_t i = 0; i < count; i++) {
         vals[i] = minor_reloc_value(&mr, vals[i]);
       }
@@ -971,15 +970,14 @@ static bool heap_minor_gc(VM *vm) {
     }
     uint32_t words = object_word_count(vm, hdr, off, old_used);
     if (hdr & HJ_MARK) {
-      uint32_t count = hj_count(hdr);
+      uint32_t count = hj_object_field_count(hdr);
       if (kind == HJ_ARRAY) {
         for (uint32_t i = 0; i < count; i++) {
           vm->heap[off + 1u + i] =
               minor_reloc_value(&mr, vm->heap[off + 1u + i]);
         }
       } else if (kind == HJ_OBJECT) {
-        uint32_t key_cells = (count + 1u) / 2u;
-        TjValue *vals = vm->heap + off + 1u + key_cells;
+        TjValue *vals = vm->heap + off + hj_object_value_offset(hdr);
         for (uint32_t i = 0; i < count; i++) {
           vals[i] = minor_reloc_value(&mr, vals[i]);
         }
@@ -1134,15 +1132,14 @@ static void heap_compact(VM *vm) {
   while (cell < new_used) {
     uint32_t hdr = vm->heap[cell];
     uint32_t kind = hj_kind(hdr);
-    uint32_t count = hj_count(hdr);
+    uint32_t count = hj_object_field_count(hdr);
     if (kind == HJ_ARRAY) {
       for (uint32_t i = 0; i < count; i++) {
         vm->heap[cell + 1u + i] =
             gc_relocate(&gc, fwd, vm->heap[cell + 1u + i]);
       }
     } else if (kind == HJ_OBJECT) {
-      uint32_t key_cells = (count + 1u) / 2u;
-      TjValue *vals = vm->heap + cell + 1u + key_cells;
+      TjValue *vals = vm->heap + cell + hj_object_value_offset(hdr);
       for (uint32_t i = 0; i < count; i++) {
         vals[i] = gc_relocate(&gc, fwd, vals[i]);
       }
@@ -1310,14 +1307,15 @@ static uint32_t heap_alloc_words_impl(VM *vm, uint32_t words, bool zero) {
                         : TJ_YOUNG_BUDGET_WORDS;
 
   /* 1. Reuse an exact small block, then a general old-gen free block. */
-  if (words == 4u && vm->small_free4 == UINT32_MAX) {
+  if ((words == 4u && vm->small_free4 == UINT32_MAX) ||
+      (words == 3u && vm->small_free3 == UINT32_MAX)) {
     for (uint32_t k = 0; k < 32u; k++) {
       uint32_t fc = 0;
-      if (!free_list_alloc(vm, 4u, &fc)) {
+      if (!free_list_alloc(vm, words, &fc)) {
         break;
       }
-      small_free_push(vm, fc, 4u);
-      vm->free_cells += 4u;
+      small_free_push(vm, fc, words);
+      vm->free_cells += words;
     }
   }
   if ((words == 2u || words == 3u || words == 4u) &&
@@ -1546,7 +1544,40 @@ uint32_t heap_object_len(VM *vm, TjValue value) {
   if (heap_kind_of(vm, value) != HJ_OBJECT) {
     vm_fail(vm, "type error: expected object");
   }
-  return hj_count(vm->heap[tj_heap_cell(value)]);
+  return hj_object_field_count(vm->heap[tj_heap_cell(value)]);
+}
+
+uint32_t heap_object_key_at(VM *vm, TjValue object, uint32_t index) {
+  if (heap_kind_of(vm, object) != HJ_OBJECT) {
+    vm_fail(vm, "type error: expected object");
+  }
+  uint32_t cell = tj_heap_cell(object);
+  uint32_t hdr = vm->heap[cell];
+  uint32_t count = hj_object_field_count(hdr);
+  if (index >= count) {
+    vm_fail(vm, "object field index out of range");
+  }
+  if (hj_object_compact(hdr)) {
+    if (index == 0u) {
+      return (hdr >> HJ_OBJECT_COMPACT_KEY_BITS) & 0xFFFu;
+    }
+    return hdr & 0xFFFu;
+  }
+  uint8_t *keys = cell_bytes(vm, cell + 1u);
+  return (uint32_t)((uint16_t)keys[index * 2u] |
+                    ((uint16_t)keys[index * 2u + 1u] << 8));
+}
+
+TjValue *heap_object_values(VM *vm, TjValue object, uint32_t *count) {
+  if (heap_kind_of(vm, object) != HJ_OBJECT) {
+    vm_fail(vm, "type error: expected object");
+  }
+  uint32_t cell = tj_heap_cell(object);
+  uint32_t hdr = vm->heap[cell];
+  if (count) {
+    *count = hj_object_field_count(hdr);
+  }
+  return vm->heap + cell + hj_object_value_offset(hdr);
 }
 
 bool heap_object_get(VM *vm, TjValue object, uint32_t key, TjValue *out) {
@@ -1554,7 +1585,21 @@ bool heap_object_get(VM *vm, TjValue object, uint32_t key, TjValue *out) {
     vm_fail(vm, "type error: expected object");
   }
   uint32_t cell = tj_heap_cell(object);
-  uint32_t count = hj_count(vm->heap[cell]);
+  uint32_t hdr = vm->heap[cell];
+  uint32_t count = hj_object_field_count(hdr);
+  if (hj_object_compact(hdr)) {
+    uint32_t k0 = (hdr >> HJ_OBJECT_COMPACT_KEY_BITS) & 0xFFFu;
+    uint32_t k1 = hdr & 0xFFFu;
+    if (count >= 1u && k0 == key) {
+      if (out) *out = vm->heap[cell + 1u];
+      return true;
+    }
+    if (count >= 2u && k1 == key) {
+      if (out) *out = vm->heap[cell + 2u];
+      return true;
+    }
+    return false;
+  }
   uint8_t *keys = cell_bytes(vm, cell + 1u);
   uint32_t key_cells = (count + 1u) / 2u;
   TjValue *vals = vm->heap + cell + 1u + key_cells;
@@ -1576,7 +1621,21 @@ bool heap_object_set(VM *vm, TjValue object, uint32_t key, TjValue value) {
     vm_fail(vm, "type error: expected object");
   }
   uint32_t cell = tj_heap_cell(object);
-  uint32_t count = hj_count(vm->heap[cell]);
+  uint32_t hdr = vm->heap[cell];
+  uint32_t count = hj_object_field_count(hdr);
+  if (hj_object_compact(hdr)) {
+    uint32_t k0 = (hdr >> HJ_OBJECT_COMPACT_KEY_BITS) & 0xFFFu;
+    uint32_t k1 = hdr & 0xFFFu;
+    if (count >= 1u && k0 == key) {
+      vm->heap[cell + 1u] = value;
+      return true;
+    }
+    if (count >= 2u && k1 == key) {
+      vm->heap[cell + 2u] = value;
+      return true;
+    }
+    return false;
+  }
   uint8_t *keys = cell_bytes(vm, cell + 1u);
   uint32_t key_cells = (count + 1u) / 2u;
   TjValue *vals = vm->heap + cell + 1u + key_cells;
@@ -1891,6 +1950,34 @@ TjValue heap_make_object_from_stack(VM *vm, uint32_t pair_base,
                                     uint32_t pairs) {
   if (pairs > 0xFFFFu) {
     vm_fail(vm, "object has too many fields");
+  }
+  uint32_t compact_keys[2] = {0u, 0u};
+  bool compact =
+      pairs <= 2u && vm->prog->nkeys <= HJ_OBJECT_COMPACT_MAX_KEYS;
+  if (compact) {
+    for (uint32_t i = 0; i < pairs; i++) {
+      TjValue key_val = vm->stack[pair_base + i * 2u];
+      if (!tj_is_int(key_val)) {
+        vm_fail(vm, "internal error: object key is not an integer");
+      }
+      int32_t key = tj_as_int(key_val);
+      if (key < 0 || (uint32_t)key >= vm->prog->nkeys ||
+          (uint32_t)key >= HJ_OBJECT_COMPACT_MAX_KEYS) {
+        vm_fail(vm, "internal error: invalid object key id");
+      }
+      compact_keys[i] = (uint32_t)key;
+    }
+    uint32_t words = 1u + pairs;
+    uint32_t cell = heap_alloc_words(vm, words);
+    uint32_t hdr = ((uint32_t)HJ_OBJECT << HJ_KIND_SHIFT) |
+                   HJ_OBJECT_COMPACT | (pairs << 24) |
+                   (compact_keys[0] << HJ_OBJECT_COMPACT_KEY_BITS) |
+                   compact_keys[1];
+    vm->heap[cell] = hdr;
+    for (uint32_t i = 0; i < pairs; i++) {
+      vm->heap[cell + 1u + i] = vm->stack[pair_base + i * 2u + 1u];
+    }
+    return tj_make_heap_ref(cell);
   }
   uint32_t words = hj_object_words(pairs);
   uint32_t cell = heap_alloc_words(vm, words);

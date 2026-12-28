@@ -27,6 +27,11 @@
 #include <time.h>
 #include <unistd.h>
 
+_Static_assert(TJ_JIT_HELPER_SLOTS == (uint32_t)TJ_RT_HELPER_COUNT,
+               "update TJ_JIT_HELPER_SLOTS when runtime helper table grows");
+_Static_assert(TJ_JIT_COLD_STUB_SLOTS == (uint32_t)TJ_COLD_STUB_COUNT,
+               "update TJ_JIT_COLD_STUB_SLOTS when cold stub table grows");
+
 #if defined(__linux__)
 #include <sys/syscall.h>
 #endif
@@ -1900,6 +1905,136 @@ static char *daemon_disk_path(const char *dir, const char *key) {
   return path;
 }
 
+static char *daemon_jit_disk_path(const char *dir, const char *key) {
+  if (!dir || !*dir || !key) {
+    return NULL;
+  }
+  uint64_t h = 1469598103934665603ULL;
+  h = hash_u32_le(h, TJ_JIT_CACHE_VERSION);
+  h = hash_u32_le(h, TJ_CACHE_PROTO_VERSION);
+  h = tj_hash64_update(h, (const uint8_t *)key, strlen(key));
+  size_t n = strlen(dir) + 1u + 16u + 5u + 1u;
+  char *path = malloc(n);
+  if (!path) {
+    return NULL;
+  }
+  snprintf(path, n, "%s/%016" PRIx64 ".tjmb", dir, h);
+  return path;
+}
+
+static bool daemon_write_all_fd(int fd, const uint8_t *data, size_t len) {
+  size_t off = 0;
+  while (off < len) {
+    ssize_t w = write(fd, data + off, len - off);
+    if (w < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      return false;
+    }
+    off += (size_t)w;
+  }
+  return true;
+}
+
+static void daemon_jit_disk_store(CacheDaemon *d, const char *key,
+                                  const uint8_t *blob, size_t len) {
+  if (!d || !d->cache_dir || !*d->cache_dir || !key || !blob || !len) {
+    return;
+  }
+  char *path = daemon_jit_disk_path(d->cache_dir, key);
+  if (!path) {
+    return;
+  }
+  static uint64_t tmp_seq = 0;
+  char tmp[PATH_MAX];
+  int n = snprintf(tmp, sizeof(tmp), "%s/.tjit.%ld.%llu.tmp",
+                   d->cache_dir, (long)getpid(),
+                   (unsigned long long)++tmp_seq);
+  if (n <= 0 || (size_t)n >= sizeof(tmp)) {
+    free(path);
+    return;
+  }
+  int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+  if (fd < 0) {
+    free(path);
+    return;
+  }
+  bool ok = daemon_write_all_fd(fd, blob, len);
+  if (close(fd) != 0) {
+    ok = false;
+  }
+  if (ok) {
+    (void)rename(tmp, path);
+  } else {
+    (void)unlink(tmp);
+  }
+  free(path);
+}
+
+/*
+ * Open a persistent JIT blob and validate both its internal hash/layout and
+ * its canonical cache key.  The returned regular-file fd is immutable once
+ * renamed into place and can be passed directly to clients for MAP_SHARED
+ * mmap, so page cache pages are shared across all runtimes on the host.
+ */
+static int daemon_jit_disk_load(CacheDaemon *d, const char *key,
+                                uint64_t *size_out, uint64_t *hash_out) {
+  if (!d || !d->cache_dir || !*d->cache_dir || !key) {
+    return -1;
+  }
+  char *path = daemon_jit_disk_path(d->cache_dir, key);
+  if (!path) {
+    return -1;
+  }
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    free(path);
+    return -1;
+  }
+  struct stat st;
+  if (fstat(fd, &st) != 0 || st.st_size <= 0 ||
+      (uint64_t)st.st_size > TJ_JIT_MAX_BLOB_SIZE) {
+    close(fd);
+    (void)unlink(path);
+    free(path);
+    return -1;
+  }
+  size_t size = (size_t)st.st_size;
+  void *map = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+  if (map == MAP_FAILED) {
+    close(fd);
+    free(path);
+    return -1;
+  }
+  TjJitCodeBlob h;
+  char err[256];
+  err[0] = '\0';
+  char canonical[TJ_JIT_KEY_HEX_MAX];
+  bool ok = jit_blob_validate_impl((const uint8_t *)map, size, NULL, &h,
+                                   err, sizeof(err)) &&
+            jit_key_from_fields(h.version, h.arch, h.compiler_version,
+                                h.fid, h.osr_bc, h.code_len, h.reserved,
+                                h.abi_sig, h.program_hash, h.feedback_hash,
+                                canonical, sizeof(canonical)) &&
+            strcmp(canonical, key) == 0;
+  munmap(map, size);
+  if (!ok) {
+    close(fd);
+    (void)unlink(path);
+    free(path);
+    return -1;
+  }
+  free(path);
+  if (size_out) {
+    *size_out = size;
+  }
+  if (hash_out) {
+    *hash_out = h.blob_hash;
+  }
+  return fd;
+}
+
 /*
  * Return a persistent artifact file fd on a valid, dependency-fresh hit.
  * The fd stays owned by the memory LRU entry once installed.
@@ -2465,6 +2600,39 @@ static void daemon_handle_jit_get(CacheDaemon *d, int client_fd,
     return;
   }
   JitDaemonEntry *e = jit_daemon_find(d, req->path);
+  if (!e && d->cache_dir && *d->cache_dir) {
+    uint64_t disk_size = 0;
+    uint64_t disk_hash = 0;
+    int disk_fd =
+        daemon_jit_disk_load(d, req->path, &disk_size, &disk_hash);
+    if (disk_fd >= 0) {
+      if (disk_size <= d->jit_max_bytes) {
+        JitDaemonEntry *ne = calloc(1, sizeof(*ne));
+        char *kcopy = ne ? strdup(req->path) : NULL;
+        if (ne && kcopy) {
+          ne->key = kcopy;
+          ne->size = disk_size;
+          ne->hash = disk_hash;
+          ne->fd = disk_fd;
+          ne->lru = ++d->lru;
+          ne->next = d->jit_entries;
+          d->jit_entries = ne;
+          d->jit_bytes += disk_size;
+          d->jit_entries_count++;
+          jit_daemon_evict(d);
+          daemon_jit_pending_clear(d, req->path);
+          d->jit_hits++;
+          (void)cache_send_response(client_fd, 0, TJ_JIT_CACHE_VERSION,
+                                    ne->size, ne->hash, NULL, 0, NULL,
+                                    ne->fd);
+          return;
+        }
+        free(kcopy);
+        free(ne);
+      }
+      close(disk_fd);
+    }
+  }
   if (!e) {
     if (daemon_jit_pending_active(d, req->path)) {
       (void)cache_send_response(client_fd, TJ_CACHE_STATUS_WAIT, 0, 0, 0,
@@ -2564,6 +2732,9 @@ static bool daemon_handle_jit_put(CacheDaemon *d, int client_fd,
     jit_daemon_remove(d, old);
   }
   int shared_fd = cache_make_shared_fd(blob, blob_len);
+  if (shared_fd >= 0 && d->cache_dir && *d->cache_dir) {
+    daemon_jit_disk_store(d, req->path, blob, blob_len);
+  }
   free(blob);
   if (shared_fd < 0) {
     (void)cache_send_response(client_fd, 1, 0, 0, 0, NULL, 0,

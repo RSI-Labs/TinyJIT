@@ -273,10 +273,16 @@ array   at cell c:
   cells = 1 + count
 
 object  at cell c:
-  heap[c] = kind=OBJECT | field_count
-  keys   at (uint8_t*)(heap + c + 1), 2 bytes per key, packed little-endian
-  values at heap + c + 1 + ceil(field_count / 2), aligned TjValue[]
-  cells = 1 + ceil(field_count / 2) + field_count
+  compact (1..2 fields, program keys <= 4096):
+    heap[c] = kind=OBJECT | compact(bit26) | field_count(bits25..24)
+              | key0:12(bits23..12) | key1:12(bits11..0)
+    values at heap + c + 1 (aligned TjValue[])
+    cells = 1 + field_count (8 B for one field, 12 B for two fields)
+  legacy (>2 fields or >4096 keys):
+    heap[c] = kind=OBJECT | field_count
+    keys   at (uint8_t*)(heap + c + 1), 2 bytes per key, packed little-endian
+    values at heap + c + 1 + ceil(field_count / 2), aligned TjValue[]
+    cells = 1 + ceil(field_count / 2) + field_count
 
 free block at cell c:
   heap[c] = kind=FREE | word_count
@@ -324,11 +330,11 @@ raw_ptr/raw_slice wrapper at cell c:
   cells = 4 (16 B, fixed)
 ```
 
-Object keys are still read/written as `u16` bytes, but all values are naturally
-aligned and contiguous. Total cells equal original 6-byte interleaved layout
-(`1 + ceil(n/2) + n == 1 + ceil(3n/2)`), while letting GC scan values sequentially,
-C helpers load `TjValue` directly, and JIT use aligned fast paths for 2-field
-objects.
+When a program has at most 4096 distinct keys, 1–2 field fixed-shape objects pack
+two 12-bit key ids into the header payload and store only aligned values after
+it (16 B -> 12 B for two-field nodes, 12 B -> 8 B for one field). Larger objects
+keep the packed `u16` key-cell layout. GC scans values sequentially, C helpers
+load `TjValue` directly, and JIT fast paths handle both layouts.
 
 Typed arrays are one heap object for the whole array: GC does not scan raw numeric
 payload, only skips the object via `object_word_count`; `byte_array`/`u8_array`
@@ -616,25 +622,25 @@ b.hi target      // JNZ
 
 ### 7.6 Frequent Native Fast Paths
 
-**2-field object allocation (`OP_OBJ pairs==2`)**: JIT directly reads key/value
-slots, checks `heap_used + 4 <= heap_cap`, and on success writes 4 cells:
+**2-field object allocation (`OP_OBJ pairs==2`, <=4096 keys)**: JIT directly
+reads key/value slots, checks `heap_used + 3 <= gc_young_limit` (or pops
+`small_free3`), and writes 3 compact cells:
 
 ```text
-heap[off]     = 0x60000002                 // kind=OBJECT, count=2
-heap[off + 1] = key0 | (key1 << 16)        // packed two u16 keys
-heap[off + 2] = value0                     // naturally aligned
-heap[off + 3] = value1
+heap[off]     = kind=OBJECT | compact | count=2 | key0:12 | key1:12
+heap[off + 1] = value0                     // naturally aligned
+heap[off + 2] = value1
 ```
 
 Also updates `heap_used`, `heap_allocs`, `heap_peak_used`, returns `TAG_HEAP | off`.
 Only on heap full falls back to `tj_rt_make_object` (triggers GC/growth). This
 avoids C ABI round-trips on hot node allocations.
 
-**2-field object property read (`OP_GETPROP`)**: check value tag is heap, object
-header exactly `0x60000002`, packed key word low/high 16 bits equal target key,
-then load directly from aligned `heap[off+2]` / `heap[off+3]`; shape mismatch
-falls back to `tj_rt_getprop`. This removes helper calls for hot `left`/`right`
-field reads.
+**Object property read (`OP_GETPROP`)**: check heap tag and `HJ_OBJECT`, then read
+the compact header key bits (`key0`/`key1`) and load `heap[off+1]` / `heap[off+2]`
+directly; objects with >2 fields or >4096 program keys use the legacy packed
+key-cell layout, still handled inline for 1-4 fields. Missing keys/maps fall back
+to `tj_rt_getprop`.
 
 **Self-recursive call (`OP_CALL callee == self`, `argc <= 4`, `nregs <= 24`)**:
 
@@ -790,9 +796,10 @@ offsets use less memory and are faster.
   while runtime helpers, GC, OSR interfaces can reuse directly.
 - **Concurrency**: coroutine/async/thread/spawn use single-thread cooperative
   fibers and lazy kqueue/epoll async event loop; GC, heap and code pages need no
-  locks; `parallel for/foreach` execute deterministically in order and record a
-  hint. True OS multi-core uses isolated-VM pthread workers or child processes;
-  shared-heap multithreading needs per-thread VM or stop-the-world protocol.
+  locks; `parallel for/foreach` outline safe bodies into worker-VM jobs on the
+  per-VM pthread worker pool (atomic handles/raw addresses shared), while unsafe
+  bodies fall back to deterministic sequential order. Shared-heap multithreading
+  still needs per-thread VM or a stop-the-world protocol.
 
 ## 12. Inline Assembly and Concurrency Extensions
 
@@ -822,8 +829,8 @@ Current implementation:
 - Scheduler ready ring, backend fd, fd watch table, event buffer are all lazily
   allocated; with no async used there is almost zero extra resident memory;
 - Each fiber has independent 4 B value stack, exception handler stack and 64 KiB
-  `ucontext` C stack; switching saves/restores VM stack/sp/cur_fn/depth/
-  jit_depth/exception state;
+  `ucontext` C stack (completed stacks return to a bounded per-VM pool of up to 4);
+  switching saves/restores VM stack/sp/cur_fn/depth/jit_depth/exception state;
 - In async tasks, `sleep_ms`, socket/HTTP (incl. curl fallback), `fd_read/fd_write`,
   child-process capture and exit waits, pthread completion and `mutex_lock`/
   `cond_wait` suspend the current task onto the event loop; child exit uses Linux
@@ -839,9 +846,9 @@ Current implementation:
 - Functions with default parameters, variadics, closures, exceptions, module
   globals or coroutine marker disable JIT or fall back on translation failure;
   ordinary functions can still JIT;
-- `parallel for`/`parallel foreach` supported syntax, execute safely in
-  deterministic sequential order keeping parallel hint; not pretending to be
-  shared-heap multi-threading. POSIX child process API remains for true
+- `parallel for`/`parallel foreach` dispatch parallel-safe bodies to isolated
+  worker-VM jobs through the pthread worker pool and fall back to deterministic
+  sequential execution otherwise. POSIX child process API remains for
   process-level isolation/multi-core.
 
 ### 12.3 Syntax and Semantic Extensions
@@ -896,7 +903,7 @@ in `src/vm.c`/`src/heap.c`, keeping zero third-party dependencies:
   base/len/kind hoisting;
 - Raw memory: `raw_ptr<T>` / `raw_slice<T>` (exact aliases
   `raw_memory_ptr<T>` / `raw_memory_slice<T>`), `T` restricted to concrete numeric
-  types; `raw_alloc<T>` uses `calloc` non-GC memory,
+  types; `raw_alloc<T>` uses zeroed host (`calloc`/large anonymous `mmap`) non-GC memory,
   `raw_ptr_of`/`raw_slice_of`/`raw_ptr_from_address`/`raw_slice_from_address`/
   `raw_address`/`raw_free_memory` provide view conversion, address interop and
   manual free. `raw_slice` supports bounds-checked indexing, `len`, `foreach`,

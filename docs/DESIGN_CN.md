@@ -222,10 +222,16 @@ array   at cell c:
   cells = 1 + count
 
 object  at cell c:
-  heap[c] = kind=OBJECT | field_count
-  keys   at (uint8_t*)(heap + c + 1), 2 bytes per key, packed little-endian
-  values at heap + c + 1 + ceil(field_count / 2), aligned TjValue[]
-  cells = 1 + ceil(field_count / 2) + field_count
+  compact (1..2 fields, program keys <= 4096):
+    heap[c] = kind=OBJECT | compact(bit26) | field_count(bits25..24)
+              | key0:12(bits23..12) | key1:12(bits11..0)
+    values at heap + c + 1 (aligned TjValue[])
+    cells = 1 + field_count (1 字段 8 B，2 字段 12 B)
+  legacy (>2 fields or >4096 keys):
+    heap[c] = kind=OBJECT | field_count
+    keys   at (uint8_t*)(heap + c + 1), 2 bytes per key, packed little-endian
+    values at heap + c + 1 + ceil(field_count / 2), aligned TjValue[]
+    cells = 1 + ceil(field_count / 2) + field_count
 
 free block at cell c:
   heap[c] = kind=FREE | word_count
@@ -273,7 +279,7 @@ raw_ptr/raw_slice wrapper at cell c:
   cells = 4 (16 B, 固定)
 ```
 
-对象 key 仍按 `u16` 字节读写，但所有 value 都自然对齐且连续。新布局占用的 cell 数与原 6 字节交错布局完全相同（`1 + ceil(n/2) + n == 1 + ceil(3n/2)`），却让 GC 顺序扫描 value、C helper 直接加载 `TjValue`，并让 JIT 对 2 字段对象做对齐快速路径。
+程序 key 数不超过 4096 时，1–2 字段固定形状对象把两个 12-bit key id 打包进 header payload，只跟随连续对齐的 value，2 字段树节点从 16 B 降到 12 B；更大对象仍用 `u16` key cell 打包布局。GC 顺序扫描 value，C helper 直接加载 `TjValue`，JIT 对紧凑与 legacy 布局都做对齐快速路径。
 
 Typed array 是整个数组一个堆对象：GC 不需要扫描其原始数值 payload，只需按
 `object_word_count` 跳过对象；`byte_array`/`u8_array` 每元素占 1 B，因此大块字节
@@ -608,8 +614,9 @@ TinyJIT 直接把 cell 偏移放进 29-bit payload，堆访问是 `heap[cell]` �
 - **可移植 JIT**：当前只实现 ARM64；x86-64 需要新的编码器/翻译器，但 runtime helper、GC、OSR 接口可以直接复用。
 - **并发**：coroutine/async/thread/spawn 基于单线程协作式 fiber 与懒初始化的
   kqueue/epoll async 事件循环，GC、堆和代码页仍不需要锁；`parallel for/foreach`
-  当前确定性顺序执行并记录 hint。真正 OS 多核并行使用隔离 VM 的 pthread worker
-  或子进程，共享堆多线程需要每线程 VM 或 stop-the-world 协议。
+  对并行安全循环体抽取为 worker-VM 任务并在每 VM 的 pthread worker pool 上并行执行
+  （atomic 句柄/raw 地址共享），不安全循环体回退确定性顺序执行。共享堆多线程仍需要
+  每线程 VM 或 stop-the-world 协议。
 
 ## 12. 内嵌汇编与并发扩展
 
@@ -634,8 +641,9 @@ TinyJIT 直接把 cell 偏移放进 29-bit payload，堆访问是 `heap[cell]` �
   错误重抛/deadlock 检测和程序结束自动 drain；
 - 调度器 ready ring、backend fd、fd watch 表、event buffer 全部懒分配；未使用 async
   时几乎零额外常驻内存；
-- 每个 fiber 有独立 4 B 值栈、异常 handler 栈和 64 KiB `ucontext` C 栈，切换时
-  保存/恢复 VM 的 stack/sp/cur_fn/depth/jit_depth/异常状态；
+- 每个 fiber 有独立 4 B 值栈、异常 handler 栈和 64 KiB `ucontext` C 栈（完成时 C 栈
+  进入每 VM 最多 4 个的有界复用池），切换时保存/恢复 VM 的
+  stack/sp/cur_fn/depth/jit_depth/异常状态；
 - async task 内 `sleep_ms`、socket/HTTP（含 curl 回退）、`fd_read/fd_write`、
   子进程捕获与退出等待、pthread 完成等待以及 `mutex_lock`/`cond_wait` 都会挂起当前
   任务并接入事件循环；子进程退出用 Linux `pidfd_open`/macOS `EVFILT_PROC`，pthread/
@@ -647,8 +655,9 @@ TinyJIT 直接把 cell 偏移放进 29-bit payload，堆访问是 `heap[cell]` �
   函数在 fiber 内仍可 JIT，JIT 直接调用路径显式排除 coroutine 目标；
 - 带默认参数、可变参数、闭包、异常、模块全局或 coroutine 标记的函数禁用 JIT 或
   翻译失败回退解释器，普通函数仍可 JIT；
-- `parallel for`/`parallel foreach` 已支持语法并安全确定性顺序执行，保留 parallel
-  hint；不冒充共享堆多核线程。POSIX 子进程 API 仍用于真正进程级隔离/多核。
+- `parallel for`/`parallel foreach` 对安全循环体通过 pthread worker pool 提交隔离
+  worker-VM 任务真正并行，否则回退确定性顺序执行。POSIX 子进程 API 仍用于进程级
+  隔离/多核。
 
 ### 12.3 语法与语义扩展
 
@@ -693,7 +702,7 @@ TinyJIT 直接把 cell 偏移放进 29-bit payload，堆访问是 `heap[cell]` �
   其余宽度通过 helper 保证语义一致。guarded loop specialization 同样支持这些
   typed array kind 与最多四个 root 的 base/len/kind 提升。
 - Raw memory：`raw_ptr<T>` / `raw_slice<T>`（完全别名 `raw_memory_ptr<T>` /
-  `raw_memory_slice<T>`），`T` 限定具体数值类型；`raw_alloc<T>` 用 `calloc` 分配非
+  `raw_memory_slice<T>`），`T` 限定具体数值类型；`raw_alloc<T>` 用宿主清零分配（`calloc`/大块匿名 `mmap`）提供非
   GC 内存，`raw_ptr_of`/`raw_slice_of`/`raw_ptr_from_address`/`raw_slice_from_address`/
   `raw_address`/`raw_free_memory` 提供视图转换、地址互操作和手动释放。`raw_slice`
   支持 bounds-checked 索引、`len`、`foreach`、`seq_get(_opt)`；`raw_ptr` 支持无

@@ -1,6 +1,9 @@
 CC ?= clang
-CFLAGS ?= -std=c11 -O2 -g -Wall -Wextra -Werror
+CFLAGS ?= -std=c11 -Oz -DNDEBUG -Wall -Wextra -Werror
+SIZE_CFLAGS ?= -ffunction-sections -fdata-sections \
+	-fno-asynchronous-unwind-tables -fno-unwind-tables
 LDFLAGS ?=
+SIZE_LDFLAGS ?=
 LDLIBS ?= -lm
 THREAD_FLAGS ?= -pthread
 IPC_CLI := tinyjit-ipc-cli
@@ -18,7 +21,8 @@ CACHE_TEST_OBJ := $(filter-out src/main.o,$(OBJ))
 all: tj $(IPC_CLI)
 
 tj: $(OBJ)
-	$(CC) $(CFLAGS) $(OBJ) -o $@ $(LDFLAGS) $(THREAD_FLAGS) $(LDLIBS)
+	$(CC) $(CFLAGS) $(SIZE_CFLAGS) $(OBJ) -o $@ $(LDFLAGS) \
+		$(SIZE_LDFLAGS) $(THREAD_FLAGS) $(LDLIBS)
 
 ipc-cli: $(IPC_CLI)
 
@@ -26,12 +30,14 @@ $(IPC_CLI): src/ipc_cli.c
 	$(CC) $(IPC_CLI_CFLAGS) $(IPC_CLI_LDFLAGS) $< -o $@
 
 src/%.o: src/%.c src/tj.h src/runtime.h src/asm.h src/context.h src/ir.h src/imports.h src/module_cache.h src/os.h src/ffi.h src/pthread_rt.h src/zygote.h
-	$(CC) $(CFLAGS) $(THREAD_FLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(SIZE_CFLAGS) $(THREAD_FLAGS) -c $< -o $@
 
 ifeq ($(shell uname -s),Linux)
 LDLIBS += -ldl
+SIZE_LDFLAGS += -Wl,--gc-sections
 IPC_CLI_LDFLAGS += -Wl,--gc-sections -Wl,--strip-all
 else
+SIZE_LDFLAGS += -Wl,-dead_strip -Wl,-x
 IPC_CLI_LDFLAGS += -Wl,-dead_strip -Wl,-x
 endif
 
@@ -39,7 +45,8 @@ test: tj $(IPC_CLI) $(CACHE_TEST)
 	./tests/run.sh
 
 $(CACHE_TEST): tests/test_module_cache.c $(CACHE_TEST_OBJ)
-	$(CC) $(CFLAGS) $(THREAD_FLAGS) tests/test_module_cache.c $(CACHE_TEST_OBJ) -o $@ $(LDFLAGS) $(LDLIBS)
+	$(CC) $(CFLAGS) $(SIZE_CFLAGS) $(THREAD_FLAGS) tests/test_module_cache.c \
+		$(CACHE_TEST_OBJ) -o $@ $(LDFLAGS) $(SIZE_LDFLAGS) $(LDLIBS)
 
 clean:
 	rm -f $(OBJ) tj $(IPC_CLI) $(CACHE_TEST)

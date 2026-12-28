@@ -118,7 +118,25 @@ static TjValue jp_parse_string(JParser *p) {
   if (p->pos >= p->len || p->s[p->pos] != '"') {
     jp_fail(p, "expected string");
   }
-  p->pos++;
+  uint32_t content_start = p->pos + 1u;
+  uint32_t scan = content_start;
+  while (scan < p->len) {
+    uint8_t c = p->s[scan];
+    if (c == '"') {
+      uint32_t n = scan - content_start;
+      p->pos = scan + 1u;
+      return heap_make_string(p->vm, p->s + content_start, n);
+    }
+    if (c == '\\' || c < 0x20u) {
+      break;
+    }
+    scan++;
+  }
+  if (scan >= p->len) {
+    p->pos = scan;
+    jp_fail(p, "unterminated string");
+  }
+  p->pos = content_start;
   JBytes b;
   memset(&b, 0, sizeof(b));
   for (;;) {
@@ -734,6 +752,23 @@ static bool json_format_float(char *buf, size_t cap, double d, bool is_f32) {
 }
 
 static bool json_try_number(VM *vm, TjValue value, JOut *o) {
+  char num[64];
+  if (tj_is_int(value) || tj_is_small_int(value)) {
+    int64_t iv = tj_is_int(value) ? (int64_t)tj_as_int(value)
+                                  : (int64_t)tj_small_as_int(value);
+    uint64_t u = iv < 0 ? (uint64_t)(-(iv + 1)) + 1u : (uint64_t)iv;
+    char tmp[24];
+    int n = 0;
+    do {
+      tmp[n++] = (char)('0' + (u % 10u));
+      u /= 10u;
+    } while (u);
+    int pos = 0;
+    if (iv < 0) num[pos++] = '-';
+    while (n > 0) num[pos++] = tmp[--n];
+    jo_write(vm, o, (const uint8_t *)num, (uint32_t)pos);
+    return true;
+  }
   if (tj_is_heap(value)) {
     int kind = heap_kind_of(vm, value);
     uint32_t cell = tj_heap_cell(value);
@@ -756,7 +791,6 @@ static bool json_try_number(VM *vm, TjValue value, JOut *o) {
         jo_write(vm, o, (const uint8_t *)cached, clen);
         return true;
       }
-      char num[64];
       if (!json_format_float(num, sizeof(num), d, false)) {
         return false;
       }
@@ -773,15 +807,45 @@ static bool json_try_number(VM *vm, TjValue value, JOut *o) {
         jo_puts(vm, o, "null");
         return true;
       }
-      char num[64];
       if (!json_format_float(num, sizeof(num), (double)f, true)) {
         return false;
       }
       jo_puts(vm, o, num);
       return true;
     }
+    if (kind == HJ_I32 || kind == HJ_U32 || kind == HJ_I64 ||
+        kind == HJ_U64) {
+      uint32_t lo = vm->heap[cell + 1u];
+      uint64_t raw = lo;
+      if (kind == HJ_I64 || kind == HJ_U64) {
+        raw |= (uint64_t)vm->heap[cell + 2u] << 32;
+      }
+      bool neg = false;
+      uint64_t u = raw;
+      if (kind == HJ_I32) {
+        int32_t x = 0;
+        memcpy(&x, &lo, sizeof(x));
+        neg = x < 0;
+        u = neg ? (uint64_t)(-(int64_t)x) : (uint64_t)x;
+      } else if (kind == HJ_I64) {
+        int64_t x = 0;
+        memcpy(&x, &raw, sizeof(x));
+        neg = x < 0;
+        u = neg ? (uint64_t)(-(x + 1)) + 1u : (uint64_t)x;
+      }
+      char tmp[24];
+      int n = 0;
+      do {
+        tmp[n++] = (char)('0' + (u % 10u));
+        u /= 10u;
+      } while (u);
+      int pos = 0;
+      if (neg) num[pos++] = '-';
+      while (n > 0) num[pos++] = tmp[--n];
+      jo_write(vm, o, (const uint8_t *)num, (uint32_t)pos);
+      return true;
+    }
   }
-  char num[64];
   if (!vm_numeric_format(vm, value, num, sizeof(num))) {
     return false;
   }
@@ -793,8 +857,16 @@ static void json_escape_string(VM *vm, JOut *o, const uint8_t *s,
                                uint32_t len) {
   static const char hex[] = "0123456789abcdef";
   jo_putc(vm, o, '"');
+  uint32_t run = 0;
   for (uint32_t i = 0; i < len; i++) {
     uint8_t c = s[i];
+    bool esc = c == '"' || c == '\\' || c < 0x20u;
+    if (!esc) {
+      continue;
+    }
+    if (i > run) {
+      jo_write(vm, o, s + run, i - run);
+    }
     switch (c) {
       case '"': jo_puts(vm, o, "\\\""); break;
       case '\\': jo_puts(vm, o, "\\\\"); break;
@@ -808,10 +880,12 @@ static void json_escape_string(VM *vm, JOut *o, const uint8_t *s,
           jo_puts(vm, o, "\\u00");
           jo_putc(vm, o, (uint8_t)hex[c >> 4]);
           jo_putc(vm, o, (uint8_t)hex[c & 15u]);
-        } else {
-          jo_putc(vm, o, c);
         }
     }
+    run = i + 1u;
+  }
+  if (len > run) {
+    jo_write(vm, o, s + run, len - run);
   }
   jo_putc(vm, o, '"');
 }
@@ -937,6 +1011,25 @@ static void json_stringify_walk(VM *vm, TjValue value, JOut *o,
       json_escape_string(vm, o, kb, klen);
       jo_putc(vm, o, ':');
       json_stringify_walk(vm, data[i * 2u + 1u], o, depth + 1u);
+    }
+    jo_putc(vm, o, '}');
+    return;
+  }
+  if (kind == HJ_OBJECT) {
+    uint32_t count = heap_object_len(vm, value);
+    TjValue *vals = heap_object_values(vm, value, NULL);
+    jo_putc(vm, o, '{');
+    for (uint32_t i = 0; i < count; i++) {
+      if (i) jo_putc(vm, o, ',');
+      uint32_t kid = heap_object_key_at(vm, value, i);
+      if (kid >= vm->prog->nkeys) {
+        vm_fail(vm, "json_stringify: object has invalid key");
+      }
+      TjKey *tk = &vm->prog->keys[kid];
+      const uint8_t *kb = vm->prog->names + tk->off;
+      json_escape_string(vm, o, kb, tk->len);
+      jo_putc(vm, o, ':');
+      json_stringify_walk(vm, vals[i], o, depth + 1u);
     }
     jo_putc(vm, o, '}');
     return;

@@ -22,6 +22,13 @@ large persistent metadata, or adding heap object headers**:
    cascading invalidation + LRU/permissions/metrics; plus Scheme C shared JIT
    native-code cache (PIC machine code + relocation/deopt/GC-root metadata +
    shared executable mmap). See [docs/MODULE_CACHE.md](MODULE_CACHE.md).
+8. Latest optimization pass: unboxed native-int fast entry and block-local slot
+   caching for recursive `raw_ptr<int>`/`raw_slice<int>` code; compact header-key
+   fixed-shape 1–2 field objects (8 B/12 B); reusable pthread worker pool with
+   true parallel loop dispatch (safe bodies) and bounded fiber C-stack pooling;
+   disk-persistent JIT native blobs (`.tjmb`) plus `--jit-warmup`; JSON fast
+   string/int paths, HTTP/1.1 keep-alive connection pooling, and FFI small-string
+   argument buffers.
 
 ## 1. Cold Path Separation and Shared Stubs
 
@@ -235,7 +242,7 @@ checkpoint table/work stack peaks.
 
 ### 5.1 Raw Memory and GC/JIT Boundaries
 
-The underlying buffer of `raw_alloc<T>(n)` is allocated by host `calloc`, outside
+The underlying buffer of `raw_alloc<T>(n)` is zeroed host memory (`calloc`, or anonymous `mmap` for >= 256 KiB), outside
 the packed heap:
 
 * `raw_ptr<T>` / `raw_slice<T>` wrapper is fixed 4 cells = 16 B: header +

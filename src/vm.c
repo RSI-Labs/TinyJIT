@@ -8,14 +8,26 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <math.h>
+#include <pthread.h>
 #include <regex.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifndef MAP_ANONYMOUS
+#define MAP_ANONYMOUS MAP_ANON
+#endif
+
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#elif defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 #if defined(__APPLE__)
 #include <sys/event.h>
@@ -26,6 +38,17 @@
 #define VM_INITIAL_STACK 32u
 #define VM_MAX_STACK_SLOTS (UINT32_MAX / sizeof(TjValue))
 #define TJ_PI 3.14159265358979323846264338327950288
+#define RAW_MMAP_THRESHOLD (256u * 1024u)
+
+typedef struct {
+  void *ptr;
+  size_t bytes;
+} RawMapEntry;
+
+static RawMapEntry *g_raw_maps;
+static uint32_t g_raw_map_count;
+static uint32_t g_raw_map_cap;
+static pthread_mutex_t g_raw_map_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static uint16_t rd_u16(const uint8_t *p) {
   return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
@@ -1403,6 +1426,25 @@ TjValue tj_rt_make_closure(VM *vm, uint32_t fid, uint32_t env_base,
 /* ========================================================================= */
 
 #define TJ_FIBER_CSTACK_BYTES (64u * 1024u)
+#define TJ_FIBER_CSTACK_POOL_MAX 4u
+
+static void *fiber_cstack_alloc(VM *vm) {
+  if (vm->fiber_cstack_pool_count > 0) {
+    return vm->fiber_cstack_pool[--vm->fiber_cstack_pool_count];
+  }
+  return malloc(TJ_FIBER_CSTACK_BYTES);
+}
+
+static void fiber_cstack_release(VM *vm, void *stack) {
+  if (!stack) {
+    return;
+  }
+  if (vm && vm->fiber_cstack_pool_count < TJ_FIBER_CSTACK_POOL_MAX) {
+    vm->fiber_cstack_pool[vm->fiber_cstack_pool_count++] = stack;
+    return;
+  }
+  free(stack);
+}
 
 static TjValue vm_call_env(VM *vm, uint32_t fid, uint32_t arg_base,
                            uint32_t argc, TjValue closure_env);
@@ -1489,7 +1531,7 @@ static void fiber_release_runtime(TjFiber *f) {
     tj_ctx_destroy(f->ctx);
     f->ctx = NULL;
   }
-  free(f->cstack);
+  fiber_cstack_release(f->vm, f->cstack);
   f->cstack = NULL;
   f->cstack_size = 0;
   free(f->stack);
@@ -1541,10 +1583,10 @@ static TjValue vm_new_fiber(VM *vm, uint32_t fid, TjValue start_env,
   f->vm = vm;
   f->stack_cap = argc > 32u ? argc : 32u;
   f->stack = malloc((size_t)f->stack_cap * sizeof(TjValue));
-  f->cstack = malloc(TJ_FIBER_CSTACK_BYTES);
+  f->cstack = fiber_cstack_alloc(vm);
   if (!f->stack || !f->cstack) {
     free(f->stack);
-    free(f->cstack);
+    fiber_cstack_release(vm, f->cstack);
     free(f);
     vm_fail(vm, "out of memory creating coroutine");
   }
@@ -1580,7 +1622,7 @@ static TjValue vm_new_fiber(VM *vm, uint32_t fid, TjValue start_env,
   f->ctx = tj_ctx_create(fiber_entry, f, f->cstack, f->cstack_size);
   if (!f->ctx) {
     free(f->stack);
-    free(f->cstack);
+    fiber_cstack_release(vm, f->cstack);
     free(f);
     vm_fail(vm, "failed to create coroutine context");
   }
@@ -1600,7 +1642,7 @@ static TjValue vm_new_fiber(VM *vm, uint32_t fid, TjValue start_env,
       if (!nf) {
         tj_ctx_destroy(f->ctx);
         free(f->stack);
-        free(f->cstack);
+        fiber_cstack_release(vm, f->cstack);
         free(f);
         vm_fail(vm, "out of memory growing fiber table");
       }
@@ -3379,16 +3421,13 @@ void vm_print_value(FILE *out, VM *vm, TjValue value, bool quoted,
       return;
     }
     fputc('{', out);
-    uint32_t cell = tj_heap_cell(value);
-    uint8_t *keys = (uint8_t *)(vm->heap + cell + 1u);
-    uint32_t key_cells = (len + 1u) / 2u;
-    TjValue *vals = vm->heap + cell + 1u + key_cells;
+    uint32_t vcount = 0;
+    TjValue *vals = heap_object_values(vm, value, &vcount);
     for (uint32_t i = 0; i < len; i++) {
       if (i) {
         fputs(", ", out);
       }
-      uint16_t key = (uint16_t)((uint16_t)keys[i * 2u] |
-                                ((uint16_t)keys[i * 2u + 1u] << 8));
+      uint32_t key = heap_object_key_at(vm, value, i);
       TjValue val = vals[i];
       if (key < vm->prog->nkeys) {
         TjKey *k = &vm->prog->keys[key];
@@ -3892,6 +3931,60 @@ static TjNumKind builtin_raw_kind_arg(VM *vm, uint32_t arg_base,
   return (TjNumKind)k;
 }
 
+static void *raw_map_alloc(size_t bytes) {
+  void *mem =
+      mmap(NULL, bytes, PROT_READ | PROT_WRITE,
+           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (mem == MAP_FAILED) {
+    return NULL;
+  }
+  pthread_mutex_lock(&g_raw_map_mu);
+  if (g_raw_map_count == g_raw_map_cap) {
+    uint32_t nc = g_raw_map_cap ? g_raw_map_cap * 2u : 4u;
+    RawMapEntry *ne =
+        realloc(g_raw_maps, (size_t)nc * sizeof(RawMapEntry));
+    if (!ne) {
+      pthread_mutex_unlock(&g_raw_map_mu);
+      munmap(mem, bytes);
+      return NULL;
+    }
+    g_raw_maps = ne;
+    g_raw_map_cap = nc;
+  }
+  g_raw_maps[g_raw_map_count].ptr = mem;
+  g_raw_maps[g_raw_map_count].bytes = bytes;
+  g_raw_map_count++;
+  pthread_mutex_unlock(&g_raw_map_mu);
+  return mem;
+}
+
+static bool raw_map_free(void *addr) {
+  if (!addr) {
+    return false;
+  }
+  size_t bytes = 0;
+  pthread_mutex_lock(&g_raw_map_mu);
+  for (uint32_t i = 0; i < g_raw_map_count; i++) {
+    if (g_raw_maps[i].ptr == addr) {
+      bytes = g_raw_maps[i].bytes;
+      g_raw_maps[i] = g_raw_maps[g_raw_map_count - 1u];
+      g_raw_map_count--;
+      if (g_raw_map_count == 0) {
+        free(g_raw_maps);
+        g_raw_maps = NULL;
+        g_raw_map_cap = 0;
+      }
+      break;
+    }
+  }
+  pthread_mutex_unlock(&g_raw_map_mu);
+  if (bytes == 0) {
+    return false;
+  }
+  (void)munmap(addr, bytes);
+  return true;
+}
+
 static TjValue builtin_raw_alloc(VM *vm, uint32_t arg_base) {
   TjNumKind kind = builtin_raw_kind_arg(vm, arg_base, 0u, "raw_alloc");
   int32_t n = builtin_int_arg(vm, arg_base, 1u, "raw_alloc");
@@ -3906,7 +3999,13 @@ static TjValue builtin_raw_alloc(VM *vm, uint32_t arg_base) {
     vm_fail(vm, "raw_alloc has an invalid element size");
   }
   TjValue out = heap_make_raw_slice(vm, kind, 0u, (uint32_t)n);
-  void *mem = calloc((size_t)(n ? (uint32_t)n : 1u), es);
+  size_t bytes = (size_t)(n ? (uint32_t)n : 1u) * es;
+  void *mem;
+  if (bytes >= RAW_MMAP_THRESHOLD) {
+    mem = raw_map_alloc(bytes);
+  } else {
+    mem = calloc(1u, bytes);
+  }
   if (!mem) {
     vm_fail(vm, "raw_alloc failed: %s", strerror(errno));
   }
@@ -3957,7 +4056,9 @@ static TjValue builtin_raw_free_memory(VM *vm, uint32_t arg_base) {
     vm_fail(vm, "raw_free_memory expects a raw_ptr or raw_slice");
   }
   if (addr != 0) {
-    free((void *)addr);
+    if (!raw_map_free((void *)addr)) {
+      free((void *)addr);
+    }
   }
   uint32_t cell = tj_heap_cell(v);
   vm->heap[cell + 2u] = 0;
@@ -4171,14 +4272,10 @@ static TjValue builtin_obj_rest(VM *vm, uint32_t arg_base) {
   uint32_t save = vm->sp;
   TjValue result;
   if (kind == HJ_OBJECT) {
-    uint32_t cell = tj_heap_cell(obj);
-    uint32_t count = hj_count(vm->heap[cell]);
-    uint32_t key_cells = (count + 1u) / 2u;
-    const uint8_t *rawkeys = (const uint8_t *)(vm->heap + cell + 1u);
+    uint32_t count = heap_object_len(vm, obj);
     uint32_t remain = 0;
     for (uint32_t i = 0; i < count; i++) {
-      uint16_t k = (uint16_t)((uint16_t)rawkeys[i * 2u] |
-                              ((uint16_t)rawkeys[i * 2u + 1u] << 8));
+      uint32_t k = heap_object_key_at(vm, obj, i);
       if (!key_is_excluded(excluded, nkeys, k)) {
         remain++;
       }
@@ -4186,14 +4283,11 @@ static TjValue builtin_obj_rest(VM *vm, uint32_t arg_base) {
     vm_ensure_stack(vm, save + remain * 2u);
     vm->sp = save + remain * 2u;
     obj = vm->stack[arg_base];
-    cell = tj_heap_cell(obj);
-    count = hj_count(vm->heap[cell]);
-    rawkeys = (const uint8_t *)(vm->heap + cell + 1u);
-    TjValue *vals = vm->heap + cell + 1u + key_cells;
+    count = heap_object_len(vm, obj);
+    TjValue *vals = heap_object_values(vm, obj, &count);
     uint32_t out = 0;
     for (uint32_t i = 0; i < count; i++) {
-      uint16_t k = (uint16_t)((uint16_t)rawkeys[i * 2u] |
-                              ((uint16_t)rawkeys[i * 2u + 1u] << 8));
+      uint32_t k = heap_object_key_at(vm, obj, i);
       if (!key_is_excluded(excluded, nkeys, k)) {
         vm->stack[save + out * 2u] = tj_make_int((int32_t)k);
         vm->stack[save + out * 2u + 1u] = vals[i];
@@ -4276,7 +4370,7 @@ static TjValue builtin_object_merge(VM *vm, uint32_t arg_base) {
     for (uint32_t s = 0; s < 2u; s++) {
       TjValue o = s == 0 ? a : b;
       if (heap_kind_of(vm, o) == HJ_OBJECT) {
-        cap += hj_count(vm->heap[tj_heap_cell(o)]);
+        cap += heap_object_len(vm, o);
       } else {
         uint32_t pairs = 0;
         heap_map_view(vm, o, &pairs, NULL);
@@ -4295,19 +4389,14 @@ static TjValue builtin_object_merge(VM *vm, uint32_t arg_base) {
     for (uint32_t s = 0; s < 2u; s++) {
       int kind = heap_kind_of(vm, vm->stack[save + s]);
       if (kind == HJ_OBJECT) {
-        uint32_t count = hj_count(
-            vm->heap[tj_heap_cell(vm->stack[save + s])]);
+        uint32_t count = heap_object_len(vm, vm->stack[save + s]);
         for (uint32_t i = 0; i < count; i++) {
           TjValue obj = vm->stack[save + s];
-          uint32_t cell = tj_heap_cell(obj);
-          uint32_t n = hj_count(vm->heap[cell]);
+          uint32_t n = heap_object_len(vm, obj);
           if (i >= n) {
             break;
           }
-          const uint8_t *rawkeys =
-              (const uint8_t *)(vm->heap + cell + 1u);
-          uint16_t k = (uint16_t)((uint16_t)rawkeys[i * 2u] |
-                                  ((uint16_t)rawkeys[i * 2u + 1u] << 8));
+          uint32_t k = heap_object_key_at(vm, obj, i);
           TjKey *tk = &vm->prog->keys[k];
           const uint8_t *kb = (const uint8_t *)(vm->prog->names + tk->off);
           uint32_t klen = tk->len;
@@ -4348,8 +4437,8 @@ static TjValue builtin_object_merge(VM *vm, uint32_t arg_base) {
     vm->sp = save;
     return result;
   }
-  uint32_t ca = hj_count(vm->heap[tj_heap_cell(a)]);
-  uint32_t cb = hj_count(vm->heap[tj_heap_cell(b)]);
+  uint32_t ca = heap_object_len(vm, a);
+  uint32_t cb = heap_object_len(vm, b);
   uint32_t maxpairs = ca + cb;
   uint32_t save = vm->sp;
   vm_ensure_stack(vm, save + maxpairs * 2u);
@@ -4359,14 +4448,10 @@ static TjValue builtin_object_merge(VM *vm, uint32_t arg_base) {
   uint32_t out = 0;
   for (uint32_t src_i = 0; src_i < 2u; src_i++) {
     TjValue obj = src_i == 0 ? a : b;
-    uint32_t cell = tj_heap_cell(obj);
-    uint32_t count = hj_count(vm->heap[cell]);
-    uint32_t key_cells = (count + 1u) / 2u;
-    const uint8_t *rawkeys = (const uint8_t *)(vm->heap + cell + 1u);
-    TjValue *vals = vm->heap + cell + 1u + key_cells;
+    uint32_t count = 0;
+    TjValue *vals = heap_object_values(vm, obj, &count);
     for (uint32_t i = 0; i < count; i++) {
-      uint16_t k = (uint16_t)((uint16_t)rawkeys[i * 2u] |
-                              ((uint16_t)rawkeys[i * 2u + 1u] << 8));
+      uint32_t k = heap_object_key_at(vm, obj, i);
       uint32_t slot = out;
       for (uint32_t j = 0; j < out; j++) {
         if (tj_as_int(vm->stack[save + j * 2u]) == (int32_t)k) {
@@ -4412,22 +4497,18 @@ static TjValue builtin_object_put(VM *vm, uint32_t arg_base) {
   if (heap_kind_of(vm, obj) != HJ_OBJECT) {
     vm_fail(vm, "object field expects an object");
   }
-  uint32_t ca = hj_count(vm->heap[tj_heap_cell(obj)]);
+  uint32_t ca = heap_object_len(vm, obj);
   uint32_t save = vm->sp;
   vm_ensure_stack(vm, save + (ca + 1u) * 2u);
   vm->sp = save + (ca + 1u) * 2u;
   obj = vm->stack[arg_base];
   val = vm->stack[arg_base + 2u];
-  uint32_t cell = tj_heap_cell(obj);
-  uint32_t count = hj_count(vm->heap[cell]);
-  uint32_t key_cells = (count + 1u) / 2u;
-  const uint8_t *rawkeys = (const uint8_t *)(vm->heap + cell + 1u);
-  TjValue *vals = vm->heap + cell + 1u + key_cells;
+  uint32_t count = 0;
+  TjValue *vals = heap_object_values(vm, obj, &count);
   uint32_t out = 0;
   bool replaced = false;
   for (uint32_t i = 0; i < count; i++) {
-    uint16_t k = (uint16_t)((uint16_t)rawkeys[i * 2u] |
-                            ((uint16_t)rawkeys[i * 2u + 1u] << 8));
+    uint32_t k = heap_object_key_at(vm, obj, i);
     vm->stack[save + out * 2u] = tj_make_int((int32_t)k);
     if ((int32_t)k == key) {
       vm->stack[save + out * 2u + 1u] = val;
@@ -6302,7 +6383,7 @@ static TjValue vm_builtin_call(VM *vm, uint32_t bid, uint32_t arg_base,
         return tj_make_int((int32_t)len);
       }
       if (kind == HJ_OBJECT) {
-        return tj_make_int((int32_t)hj_count(vm->heap[tj_heap_cell(v)]));
+        return tj_make_int((int32_t)heap_object_len(vm, v));
       }
       if (kind == HJ_MAP) {
         uint32_t pairs = 0;
@@ -6751,7 +6832,7 @@ static uint8_t feedback_container_byte(VM *vm, TjValue v) {
     }
   }
   if (k == HJ_OBJECT) {
-    uint32_t count = hj_count(vm->heap[tj_heap_cell(v)]);
+    uint32_t count = heap_object_len(vm, v);
     if (count <= 15u) {
       return (uint8_t)(TJ_FB_OBJECT_BASE | count);
     }
@@ -7587,6 +7668,59 @@ TjValue tj_rt_fast_deopt(VM *vm, uint32_t fid, uint32_t pc_rel,
   return result;
 }
 
+TjValue tj_rt_fast_deopt_unboxed(VM *vm, uint32_t fid, uint32_t pc_rel,
+                                 int32_t *native_slots, uint32_t nregs,
+                                 uint32_t root_idx, uint64_t wrapper_mask,
+                                 uint64_t bool_mask) {
+  if (fid >= vm->prog->nfuncs) {
+    vm_fail(vm, "fast deopt: invalid function id %u", fid);
+  }
+  const TjFunc *fn = &vm->prog->funcs[fid];
+  if (pc_rel > fn->code_len) {
+    vm_fail(vm, "fast deopt: invalid bytecode pc %u", pc_rel);
+  }
+  if (nregs > fn->nregs) {
+    nregs = fn->nregs;
+  }
+  if (nregs > 64u) {
+    vm_fail(vm, "fast deopt: native frame too wide");
+  }
+  if (root_idx >= vm->stack_cap) {
+    vm_fail(vm, "fast deopt: invalid root slot %u", root_idx);
+  }
+  vm_ensure_stack(vm, root_idx + nregs);
+  TjValue wrapper = vm->stack[root_idx];
+  for (uint32_t i = 0; i < nregs; i++) {
+    TjValue v;
+    if ((wrapper_mask >> i) & 1u) {
+      v = wrapper;
+    } else if ((bool_mask >> i) & 1u) {
+      v = native_slots[i] ? TJ_TRUE : TJ_FALSE;
+    } else {
+      v = tj_make_int(native_slots[i]);
+    }
+    vm->stack[root_idx + i] = v;
+  }
+  vm->sp = root_idx + nregs;
+  if (vm->sp > vm->stack_peak) {
+    vm->stack_peak = vm->sp;
+  }
+  vm->jit_deopts++;
+  uint32_t prev_fn = vm->cur_fn;
+  vm->cur_fn = fid;
+  TjValue result =
+      interp_exec_at(vm, fid, root_idx, fn->code_off + pc_rel);
+  vm->cur_fn = prev_fn;
+  /*
+   * Unboxed native-fast callers keep integer results sign-extended in the
+   * native slot representation and re-box only at the outer boundary.
+   */
+  if (tj_is_int(result)) {
+    return (TjValue)(uint32_t)tj_as_int(result);
+  }
+  return result;
+}
+
 uint32_t tj_rt_fast_push_root(VM *vm, TjValue wrapper) {
   uint32_t root = vm->sp;
   vm_ensure_stack(vm, root + 1u);
@@ -7690,6 +7824,14 @@ VM *tj_vm_new(Program *program, TjConfig cfg, FILE *out) {
   return vm;
 }
 
+void tj_release_allocator_pages(void) {
+#if defined(__APPLE__)
+  malloc_zone_pressure_relief(malloc_default_zone(), 0);
+#elif defined(__GLIBC__)
+  malloc_trim(0);
+#endif
+}
+
 void tj_vm_free(VM *vm) {
   if (!vm) {
     return;
@@ -7705,6 +7847,7 @@ void tj_vm_free(VM *vm) {
   }
   pthread_vm_destroy(vm);
   net_destroy(vm);
+  os_vm_destroy(vm);
   ffi_vm_destroy(vm);
   tj_jit_free(vm);
   json_cache_destroy(vm);
@@ -7721,7 +7864,7 @@ void tj_vm_free(VM *vm) {
       }
       free(f->stack);
       f->stack = NULL;
-      free(f->cstack);
+      fiber_cstack_release(vm, f->cstack);
       if (!f->is_main) {
         free(f->exc_handlers);
       }
@@ -7736,6 +7879,9 @@ void tj_vm_free(VM *vm) {
       free(f);
     }
     free(vm->fibers);
+  }
+  while (vm->fiber_cstack_pool_count > 0) {
+    free(vm->fiber_cstack_pool[--vm->fiber_cstack_pool_count]);
   }
   free(vm->const_vals);
   free(vm->globals);
@@ -7840,6 +7986,19 @@ bool tj_vm_run(VM *vm) {
 
   if (!vm->consts_ready) {
     materialize_constants(vm);
+  }
+  if (vm->cfg.enable_jit && vm->cfg.jit_warmup && vm->jit_available) {
+    for (uint32_t fid = 0; fid < vm->prog->nfuncs; fid++) {
+      TjFunc *wf = &vm->prog->funcs[fid];
+      if ((wf->flags | wf->reserved) & (F_COROUTINE | F_JIT_DISABLED)) {
+        continue;
+      }
+      if (wf->reserved & (TJ_FUNC_PTHREAD | TJ_FUNC_META_FFI_CTOR |
+                          TJ_FUNC_META_FFI_FN)) {
+        continue;
+      }
+      (void)tj_jit_compile(vm, fid, -1);
+    }
   }
   (void)vm_call(vm, vm->prog->entry_fn, 0, 0);
   (void)tj_vm_async_drain(vm, false, 0);

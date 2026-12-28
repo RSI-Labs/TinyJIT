@@ -41,8 +41,9 @@ tree are authoritative.
     `thread` bodies containing `yield`;
   - real POSIX pthreads with isolated VMs for `pthread`, `thread` without `yield`,
     `pthread_spawn`/`pthread_create`;
-  - `parallel for` / `parallel foreach` currently execute sequentially with a
-    parallel hint.
+  - `parallel for` / `parallel foreach` dispatch parallel-safe loop bodies to
+    isolated worker-VM jobs on the per-VM pthread worker pool; unsafe bodies
+    (outer ordinary mutation, print, break/continue, etc.) execute sequentially.
 - **Memory-first JIT**: cold code has zero JIT mapping; hot functions/loops compile
   to ARM64 and pack into shared 16 KiB executable pages; OSR enters native loops
   without re-calling the function.
@@ -641,14 +642,14 @@ Raw builtins:
 
 | Function | Behavior |
 | --- | --- |
-| `raw_alloc<T>(n)` | `calloc` `n` zeroed `T`; returns `raw_slice<T>` (`n >= 0`) |
+| `raw_alloc<T>(n)` | allocate `n` zeroed `T` (`calloc` or anonymous `mmap` for >= 256 KiB); returns `raw_slice<T>` (`n >= 0`) |
 | `raw_null<T>()` | `raw_ptr<T>` with address 0 |
 | `raw_ptr_of(slice)` | `raw_slice<T>` -> `raw_ptr<T>` |
 | `raw_slice_of(ptr, len)` | `raw_ptr<T>` + non-negative length -> `raw_slice<T>` |
 | `raw_ptr_from_address<T>(addr)` | `u64`/FFI address -> `raw_ptr<T>` |
 | `raw_slice_from_address<T>(addr, len)` | address + length -> `raw_slice<T>` |
 | `raw_address(raw)` | `raw_ptr`/`raw_slice` -> `u64` address |
-| `raw_free_memory(raw)` | `free(addr)` and zero this wrapper's address; other aliases are NOT invalidated; double-free is UB |
+| `raw_free_memory(raw)` | `free`/`munmap` the address and zero this wrapper's address; other aliases are NOT invalidated; double-free is UB |
 
 `<T>` MUST be explicit on `raw_alloc<T>` / `raw_null<T>` /
 `raw_ptr_from_address<T>` / `raw_slice_from_address<T>`; missing/wrong type args
@@ -656,7 +657,7 @@ are compile-time errors.
 
 Memory/lifetime rules:
 
-- Underlying `raw_alloc` memory is non-moving, non-GC-scanned host `calloc` memory.
+- Underlying `raw_alloc` memory is non-moving, non-GC-scanned zeroed host memory (`calloc`, or anonymous `mmap` for >= 256 KiB).
   The wrapper lives in the GC heap as 4 cells (16 B: header, raw marker +
   elem_kind, address lo32/hi32); GC moves only the wrapper and never rewrites the
   raw address.
@@ -809,10 +810,14 @@ Flags: `i` case-insensitive, `g` global, `m` multiline. Implementation uses POSI
   strings, typed arrays, `raw_slice`).
 - `break` exits the nearest loop; `continue` starts the next iteration (`for`
   still runs update). Loop variables/body have block scope.
-- `parallel for` / `parallel foreach` accept the parallel keyword, mark the
-  enclosing function parallel, and currently execute deterministically in
-  sequential order in the single VM (shared heap/GC safety). They do NOT provide
-  multi-core execution.
+- `parallel for` / `parallel foreach` lower a parallel-safe body into a closure
+  and dispatch one worker-VM job per iteration through the pthread worker pool,
+  then join all handles. Safe means: no `break`/`continue`/`return`/`yield`/
+  `await`, no print/mutating builtin calls, no writes to outer ordinary
+  variables/arrays/objects; local declarations/computation, atomic handles,
+  user-function calls and writes through outer `raw_ptr`/`raw_slice` bindings are
+  allowed. Atomic handles and raw addresses are shared; ordinary heap values are
+  copied per worker. Unsafe bodies fall back to deterministic sequential order.
 
 ## 8. Concurrency and Async Model
 
@@ -1270,6 +1275,7 @@ tj [options] -              # read source from stdin
 | --- | --- |
 | `--no-jit` | interpreter only |
 | `--jit-threshold N` | JIT after N calls/loop backedges (default 64) |
+| `--jit-warmup` | precompile all eligible functions before entry (shared/disk cache warmup) |
 | `--arg N` | integer argument available via `arg()`/`arg(i)` |
 | `--str-arg S` | string argument available via `str_arg()` |
 | `--stats` | human-readable runtime/memory report to stderr |
@@ -1285,7 +1291,7 @@ tj [options] -              # read source from stdin
 | `--cache-socket SOCKET` | fetch validated mmap artifact from daemon and enable shared JIT code cache; fallback to local compile/execution on failure |
 | `--cache-stats SOCKET` | query daemon module + JIT metrics as JSON |
 | `--cache-max-bytes N` | max cached bytes (daemon artifact/JIT blob each default 64 MiB; Phase 1 source cache default 16 MiB in client mode) |
-| `--cache-dir DIR` | daemon persistent `ModuleArtifact` cache directory (0600 files, atomic rename) |
+| `--cache-dir DIR` | daemon persistent cache directory: `.tjma` artifacts + `.tjmb` JIT native blobs (0600 files, atomic rename) |
 | `--cache-compile-jobs N` | max concurrent daemon compile child processes (default 1, range 1-16; controls memory budget) |
 | `--cache-verify` | client forces full artifact hash recomputation (default trusts same-user daemon; header/dep stat still checked) |
 | `--compile-artifact OUT` | precompile source + imports into a `ModuleArtifact` file |
@@ -1529,10 +1535,11 @@ wrappers) in `app.tj` because dynamic task source compilation is unsupported.
   mmap via shared fd (`SCM_RIGHTS`) after validation. Artifact headers prestore
   `jit_program_hash`; fast path checks header/ranges/dependency stats; pass
   `--cache-verify` to force full FNV-1a hash recomputation.
-- `--cache-dir DIR` persists artifacts as `<key-hash>.tjma`, mode `0600`, temp
-  file + atomic rename; reload verifies full hash/version/dependency stats; stale
-  files are unlinked and recompiled. Only artifacts persist; JIT native code is
-  NOT persisted to disk.
+- `--cache-dir DIR` persists artifacts as `<key-hash>.tjma` and JIT native blobs
+  as `<key-hash>.tjmb`, mode `0600`, temp file + atomic rename; artifact reload
+  verifies full hash/version/dependency stats; JIT blob reload validates canonical
+  key + blob hash/layout. Stale/invalid files are unlinked. `--jit-warmup`
+  precompiles all eligible functions before entry, useful with disk/shared cache.
 - `--cache-compile-jobs N` (1-16, default 1) bounds concurrent compile children;
   default 1 minimizes peak memory.
 - Cascading invalidation: artifact dependency list includes every transitive
@@ -1604,7 +1611,8 @@ compiler_version, ABI signature, program/bytecode hash, feedback signature, fid,
 osr_bc)`; cold/numeric stubs are packed as a special `STPK` blob. Shared
 executable mapping uses `mmap(PROT_READ, MAP_SHARED)` +
 `mprotect(PROT_READ|PROT_EXEC)`; if forbidden, clients fall back to read-only
-blob copy execution. JIT blobs are architecture/compiler/ABI-specific.
+blob copy execution. With `--cache-dir`, JIT blobs also persist as `.tjmb` and
+reload across daemon restarts. JIT blobs are architecture/compiler/ABI-specific.
 
 `STATS` response payload is 128 bytes = sixteen little-endian `u64`:
 
@@ -1632,8 +1640,8 @@ misses); `jit_puts` = accepted `JIT_PUT`s; `jit_evictions` = JIT LRU evictions.
 
 Limitations: `--artifact` does not stat original dependency source files (use
 daemon/`--cache-socket` for source validation); Phase 1 fingerprint checks stat,
-not content hash (Phase 2 blob hash provides integrity); JIT blobs are not
-persisted; artifact version/layout changes require incrementing
+not content hash (Phase 2 blob hash provides integrity); JIT blobs persist only
+when `--cache-dir` is configured; artifact version/layout changes require incrementing
 `TJ_ARTIFACT_VERSION`.
 
 ## 15. Memory Model and JIT Summary
@@ -1680,8 +1688,9 @@ persisted; artifact version/layout changes require incrementing
 - Default `int` arithmetic/comparison/branch emits ARM64 directly; all integer/
   float width types use lazily generated cross-function shared numeric fast-path
   stubs, falling back to runtime helpers on mismatch/promotion.
-- 2-field objects allocate inline via bump; 1-4 field objects inline
-  GETPROP/SETPROP header/key/shape checks and aligned access; mismatch falls back.
+- Compact 1-2 field fixed-shape objects pack key ids into the header and values
+  immediately after (8 B / 12 B); 2-field objects allocate inline as 3 cells;
+  GETPROP/SETPROP handle compact and legacy 1-4-field layouts; mismatch falls back.
 - Direct self-recursive `BL` fast path; statically known non-closure/default/
   variadic target already compiled uses 4 B VM callee frame + `BLR`; otherwise
   `tj_rt_call`. Identity/constant leaf calls inline without a frame.
@@ -1690,6 +1699,10 @@ persisted; artifact version/layout changes require incrementing
   (`16 + align16(nregs*4)` B frame), no per-level VM frame;
   guard/bounds/type failures call `tj_rt_fast_deopt` to materialize VM frame and
   continue interpreting.
+- `raw_ptr<int>`/`raw_slice<int>` fast recursive functions with provably
+  int/bool non-wrapper values use unboxed native int32 slots with direct ARM64
+  arithmetic/range checks/raw loads/stores and block-local `x9..x18` slot caches;
+  `tj_rt_fast_deopt_unboxed` reconstructs int/bool/wrapper slots on deopt.
 - Ordinary array, `u8_array`/`byte_array`, `raw_ptr`/`raw_slice` `GETIDX`/`SETIDX`
   have inline fast paths; raw supports `int/i8/i16/u8/u16/i32/u32/f32` inline
   (2-cell inline allocation for `i32/u32/f32`); `i64/u64/f64`, negative/wide
@@ -1753,11 +1766,12 @@ Other limits:
   declared-only length on `raw_slice_of`/`raw_slice_from_address`, no GC object
   addresses, no double free/dangling aliases, no cross-thread/process sharing of
   bare addresses. `append`/`seq_slice`/`array_concat`/`json_stringify` reject raw.
-- Cooperative fibers: fixed 64 KiB native C stack each, no stack growth/guard
-  pages; no preemption (CPU-bound fiber blocks others; explicit
+- Cooperative fibers: fixed 64 KiB native C stack each, completed stacks return
+  to a bounded per-VM reuse pool (up to 4), no stack growth/guard pages; no
+  preemption (CPU-bound fiber blocks others; explicit
   `yield`/`await`/`resume`/timer/fd wait needed); many suspended async tasks cost
-  64 KiB native stack each. No CPU parallelism from coroutine/async/spawn/thread-
-  with-yield/parallel loops.
+  64 KiB native stack each. Coroutine/async/spawn/thread-with-yield stay
+  single-threaded; parallel loops use the worker pool only for safe bodies.
 - `await_all`/`await_any` do not auto-cancel siblings; `await_timeout`/
   `task_cancel` cascade-cancel target chain and child tasks. Cancelling a wait on
   a pthread does not kill the worker; cancelling `cond_wait` releases and does not
@@ -1774,7 +1788,8 @@ Other limits:
   native execution only on ARM64.
 - C FFI: ARM64 ABI thunks only; max 8 params; struct params by pointer; no C
   struct by-value return; libraries lazy-loaded with `dlopen`/`dlsym`.
-- `parallel for`/`parallel foreach` execute deterministically in order.
+- `parallel for`/`parallel foreach` run in parallel for safe bodies and fall back
+  to deterministic sequential order otherwise.
 - JIT prioritizes memory compactness: values remain in 4 B VM slots, SSA/register
   allocation is transient, code pages not reclaimed during VM lifetime.
 - Zygote: POSIX Unix sockets only (not Windows); no built-in task timeout/cancel;

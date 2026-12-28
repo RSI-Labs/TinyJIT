@@ -24,7 +24,7 @@
 
 #define TJ_JIT_BLOB_MAGIC 0x4A495442u /* JITB */
 #define TJ_JIT_CACHE_VERSION 1u
-#define TJ_JIT_COMPILER_VERSION 0x00010002u /* 0.1.2: sparse runtime + artifact v4 */
+#define TJ_JIT_COMPILER_VERSION 0x00010003u /* compact 1..2-field objects */
 #define TJ_JIT_ARCH_ARM64 0xAA64u
 #define TJ_JIT_RELOC_HELPER_TABLE 1u
 #define TJ_JIT_RELOC_COLD_STUB 2u
@@ -32,7 +32,7 @@
 #define TJ_JIT_RELOC_NUMERIC_NEG 4u
 #define TJ_JIT_RELOC_NUMERIC_SQRT 5u
 #define TJ_JIT_BLOB_FLAG_FAST_NATIVE (1u << 0)
-#define TJ_JIT_HELPER_SLOTS 23u
+#define TJ_JIT_HELPER_SLOTS 24u
 #define TJ_JIT_COLD_STUB_SLOTS 19u
 #define TJ_JIT_DEOPT_ABI 1u
 #define TJ_JIT_GC_ROOT_ABI 1u

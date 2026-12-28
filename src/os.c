@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #if defined(__linux__)
@@ -236,15 +237,11 @@ static bool object_get_cstr(VM *vm, TjValue obj, const char *key,
   if (heap_kind_of(vm, obj) != HJ_OBJECT) {
     return false;
   }
-  uint32_t cell = tj_heap_cell(obj);
-  uint32_t count = hj_count(vm->heap[cell]);
-  uint32_t key_cells = (count + 1u) / 2u;
-  const uint8_t *rawkeys = (const uint8_t *)(vm->heap + cell + 1u);
-  TjValue *vals = vm->heap + cell + 1u + key_cells;
+  uint32_t count = heap_object_len(vm, obj);
+  TjValue *vals = heap_object_values(vm, obj, NULL);
   size_t klen = strlen(key);
   for (uint32_t i = 0; i < count; i++) {
-    uint16_t kid = (uint16_t)((uint16_t)rawkeys[i * 2u] |
-                              ((uint16_t)rawkeys[i * 2u + 1u] << 8));
+    uint32_t kid = heap_object_key_at(vm, obj, i);
     if (kid >= vm->prog->nkeys) {
       continue;
     }
@@ -370,14 +367,10 @@ static void parse_env_map(VM *vm, TjValue envv, SpawnSpec *spec,
   if (kind != HJ_OBJECT) {
     vm_fail(vm, "%s env option expects a map or object", what);
   }
-  uint32_t cell = tj_heap_cell(envv);
-  uint32_t count = hj_count(vm->heap[cell]);
-  uint32_t key_cells = (count + 1u) / 2u;
-  const uint8_t *rawkeys = (const uint8_t *)(vm->heap + cell + 1u);
-  TjValue *vals = vm->heap + cell + 1u + key_cells;
+  uint32_t count = heap_object_len(vm, envv);
+  TjValue *vals = heap_object_values(vm, envv, NULL);
   for (uint32_t i = 0; i < count; i++) {
-    uint16_t kid = (uint16_t)((uint16_t)rawkeys[i * 2u] |
-                              ((uint16_t)rawkeys[i * 2u + 1u] << 8));
+    uint32_t kid = heap_object_key_at(vm, envv, i);
     if (kid >= vm->prog->nkeys) {
       vm_fail(vm, "%s env object has an invalid key", what);
     }
@@ -2510,8 +2503,281 @@ static bool send_all_socket(VM *vm, int fd, const uint8_t *p, size_t n,
   return true;
 }
 
+#define HTTP_POOL_MAX 4u
+
+typedef struct {
+  char *host;
+  char *port;
+  int fd;
+  uint64_t stamp;
+} HttpPoolConn;
+
+typedef struct {
+  HttpPoolConn conns[HTTP_POOL_MAX];
+  uint32_t count;
+  uint64_t stamp;
+} HttpPool;
+
+static char *http_dup_str(const char *s) {
+  size_t n = strlen(s);
+  char *p = os_xmalloc(n + 1u);
+  memcpy(p, s, n + 1u);
+  return p;
+}
+
+static HttpPool *http_pool_get_state(VM *vm, bool create) {
+  HttpPool *p = (HttpPool *)vm->http_state;
+  if (!p && create) {
+    p = calloc(1, sizeof(*p));
+    if (!p) {
+      vm_fail(vm, "out of memory creating HTTP pool");
+    }
+    vm->http_state = p;
+  }
+  return p;
+}
+
+static int http_pool_take(VM *vm, const char *host, const char *port) {
+  HttpPool *p = http_pool_get_state(vm, false);
+  if (!p) {
+    return -1;
+  }
+  for (uint32_t i = 0; i < p->count; i++) {
+    HttpPoolConn *c = &p->conns[i];
+    if (strcmp(c->host, host) == 0 && strcmp(c->port, port) == 0) {
+      int fd = c->fd;
+      free(c->host);
+      free(c->port);
+      p->conns[i] = p->conns[p->count - 1u];
+      p->count--;
+      return fd;
+    }
+  }
+  return -1;
+}
+
+static void http_pool_put(VM *vm, const char *host, const char *port,
+                          int fd) {
+  HttpPool *p = http_pool_get_state(vm, true);
+  for (uint32_t i = 0; i < p->count; i++) {
+    if (strcmp(p->conns[i].host, host) == 0 &&
+        strcmp(p->conns[i].port, port) == 0) {
+      close_fd_quiet(p->conns[i].fd);
+      p->conns[i].fd = fd;
+      p->conns[i].stamp = ++p->stamp;
+      return;
+    }
+  }
+  if (p->count == HTTP_POOL_MAX) {
+    uint32_t victim = 0;
+    for (uint32_t i = 1; i < p->count; i++) {
+      if (p->conns[i].stamp < p->conns[victim].stamp) {
+        victim = i;
+      }
+    }
+    close_fd_quiet(p->conns[victim].fd);
+    free(p->conns[victim].host);
+    free(p->conns[victim].port);
+    p->conns[victim] = p->conns[p->count - 1u];
+    p->count--;
+  }
+  HttpPoolConn *c = &p->conns[p->count];
+  c->host = http_dup_str(host);
+  c->port = http_dup_str(port);
+  c->fd = fd;
+  c->stamp = ++p->stamp;
+  p->count++;
+}
+
+void os_vm_destroy(VM *vm) {
+  if (!vm || !vm->http_state) {
+    return;
+  }
+  HttpPool *p = (HttpPool *)vm->http_state;
+  for (uint32_t i = 0; i < p->count; i++) {
+    close_fd_quiet(p->conns[i].fd);
+    free(p->conns[i].host);
+    free(p->conns[i].port);
+  }
+  free(p);
+  vm->http_state = NULL;
+}
+
+/* 1 = complete terminal chunk, 0 = incomplete, -1 = malformed. */
+static int chunked_complete(const uint8_t *s, size_t len) {
+  size_t i = 0;
+  for (;;) {
+    size_t line = i;
+    while (i + 1u < len && !(s[i] == '\r' && s[i + 1u] == '\n')) {
+      i++;
+    }
+    if (i + 1u >= len) {
+      return 0;
+    }
+    size_t sz = 0;
+    bool any = false;
+    for (size_t j = line; j < i; j++) {
+      uint8_t c = s[j];
+      if (c == ';' || c == ' ' || c == '\t') {
+        break;
+      }
+      int h = hex_val(c);
+      if (h < 0) {
+        return -1;
+      }
+      any = true;
+      if (sz > (SIZE_MAX - (size_t)h) / 16u) {
+        return -1;
+      }
+      sz = sz * 16u + (size_t)h;
+    }
+    if (!any) {
+      return -1;
+    }
+    i += 2u;
+    if (sz == 0) {
+      if (i + 2u <= len && s[i] == '\r' && s[i + 1u] == '\n') {
+        return 1;
+      }
+      if (i + 2u > len) {
+        return 0;
+      }
+      /* Optional trailer headers, ending with an empty line. */
+      for (;;) {
+        size_t t0 = i;
+        while (i + 1u < len && !(s[i] == '\r' && s[i + 1u] == '\n')) {
+          i++;
+        }
+        if (i + 1u >= len) {
+          return 0;
+        }
+        if (i == t0) {
+          return 1;
+        }
+        i += 2u;
+      }
+    }
+    if (sz > SIZE_MAX - i - 4u || i + sz + 2u > len) {
+      return 0;
+    }
+    i += sz;
+    if (!(s[i] == '\r' && s[i + 1u] == '\n')) {
+      return -1;
+    }
+    i += 2u;
+  }
+}
+
+/*
+ * Detect whether a buffered HTTP response is complete and whether the
+ * connection can be reused.  This enables keep-alive without waiting for the
+ * server to close the TCP connection on every request.
+ */
+static bool http_response_complete(const ByteBuf *raw, bool *keep_alive) {
+  *keep_alive = false;
+  size_t off = 0;
+  size_t split = SIZE_MAX;
+  int status = 0;
+  bool http11 = false;
+  bool chunked = false;
+  bool conn_close = false;
+  bool conn_keep = false;
+  size_t content_length = SIZE_MAX;
+  for (;;) {
+    split = SIZE_MAX;
+    for (size_t i = off; i + 3u < raw->len; i++) {
+      if (raw->data[i] == '\r' && raw->data[i + 1u] == '\n' &&
+          raw->data[i + 2u] == '\r' && raw->data[i + 3u] == '\n') {
+        split = i;
+        break;
+      }
+    }
+    if (split == SIZE_MAX) {
+      return false;
+    }
+    const uint8_t *p = raw->data + off;
+    size_t hlen = split - off;
+    http11 = hlen >= 8u && memcmp(p, "HTTP/1.1", 8u) == 0;
+    status = 0;
+    size_t pos = 0;
+    while (pos < hlen && p[pos] != ' ' && p[pos] != '\r') pos++;
+    while (pos < hlen && p[pos] == ' ') pos++;
+    while (pos < hlen && p[pos] >= '0' && p[pos] <= '9') {
+      status = status * 10 + (p[pos] - '0');
+      pos++;
+    }
+    if (status == 100) {
+      off = split + 4u;
+      continue;
+    }
+    /* Parse header lines between the status line and the empty line. */
+    size_t ls = pos;
+    while (ls < hlen && p[ls] != '\n') ls++;
+    if (ls < hlen) ls++;
+    while (ls < hlen) {
+      size_t le = ls;
+      while (le < hlen && p[le] != '\n') le++;
+      size_t llen = le - ls;
+      if (llen > 0 && p[ls + llen - 1u] == '\r') llen--;
+      if (llen == 0) break;
+      const uint8_t *line = p + ls;
+      const uint8_t *colon = memchr(line, ':', llen);
+      if (colon) {
+        size_t kl = (size_t)(colon - line);
+        const uint8_t *val = colon + 1;
+        size_t vl = llen - kl - 1u;
+        while (vl > 0 && (*val == ' ' || *val == '\t')) { val++; vl--; }
+        while (vl > 0 && (val[vl - 1u] == ' ' || val[vl - 1u] == '\t')) vl--;
+        if (kl == 14u && strncasecmp((const char *)line, "content-length", 14u) == 0) {
+          content_length = 0;
+          for (size_t vi = 0; vi < vl && val[vi] >= '0' && val[vi] <= '9';
+               vi++) {
+            content_length = content_length * 10u + (size_t)(val[vi] - '0');
+          }
+        } else if (kl == 17u &&
+                   strncasecmp((const char *)line, "transfer-encoding",
+                               17u) == 0) {
+          if (vl >= 7u && strncasecmp((const char *)val, "chunked", 7u) == 0) {
+            chunked = true;
+          }
+        } else if (kl == 10u &&
+                   strncasecmp((const char *)line, "connection", 10u) == 0) {
+          if (vl == 5u && strncasecmp((const char *)val, "close", 5u) == 0) {
+            conn_close = true;
+          } else if (vl == 10u &&
+                     strncasecmp((const char *)val, "keep-alive", 10u) == 0) {
+            conn_keep = true;
+          }
+        }
+      }
+      ls = le + (le < hlen ? 1u : 0u);
+    }
+    break;
+  }
+  const uint8_t *body = raw->data + split + 4u;
+  size_t body_len = raw->len - (split + 4u);
+  bool complete = false;
+  if (chunked) {
+    int r = chunked_complete(body, body_len);
+    if (r < 0) {
+      *keep_alive = false;
+      return true;
+    }
+    complete = r == 1;
+  } else if (content_length != SIZE_MAX) {
+    complete = body_len >= content_length;
+  }
+  if (complete) {
+    *keep_alive = !conn_close && (http11 || conn_keep);
+  }
+  return complete;
+}
+
 static bool recv_http_response(VM *vm, int fd, int timeout_ms,
-                               ByteBuf *raw) {
+                               ByteBuf *raw, bool *keep_alive_out) {
+  if (keep_alive_out) {
+    *keep_alive_out = false;
+  }
   struct timespec start;
   clock_gettime(CLOCK_MONOTONIC, &start);
   for (;;) {
@@ -2562,6 +2828,13 @@ static bool recv_http_response(VM *vm, int fd, int timeout_ms,
       bb_append(raw, buf, (size_t)r);
       if (raw->len > 64u * 1024u * 1024u) {
         return false;
+      }
+      bool ka = false;
+      if (http_response_complete(raw, &ka)) {
+        if (keep_alive_out) {
+          *keep_alive_out = ka;
+        }
+        return true;
       }
     } else if (r == 0) {
       return true;
@@ -2731,12 +3004,13 @@ static TjValue http_request(VM *vm, uint32_t arg_base, uint32_t argc,
     https_via_curl(vm, post ? "POST" : "GET", url, body, body_len,
                    timeout_ms, &raw, what);
   } else {
-    int fd = connect_tcp(pu.host, pu.port, timeout_ms, what, vm);
+    int fd = http_pool_take(vm, pu.host, pu.port);
+    bool reused = fd >= 0;
     ByteBuf req = {0};
     char hdr[1024];
     int hn = snprintf(hdr, sizeof(hdr),
                       "%s %s HTTP/1.1\r\nHost: %s%s%s\r\nUser-Agent: "
-                      "TinyJIT/0.1\r\nAccept: */*\r\nConnection: close\r\n",
+                      "TinyJIT/0.1\r\nAccept: */*\r\nConnection: keep-alive\r\n",
                       post ? "POST" : "GET", pu.path, pu.host,
                       (strcmp(pu.port, "80") == 0 ? "" : ":"), 
                       (strcmp(pu.port, "80") == 0 ? "" : pu.port));
@@ -2752,10 +3026,43 @@ static TjValue http_request(VM *vm, uint32_t arg_base, uint32_t argc,
     if (post && body_len) {
       bb_append(&req, body, body_len);
     }
-    bool sent = send_all_socket(vm, fd, req.data, req.len, timeout_ms);
+    bool got = false;
+    bool keep_alive = false;
+    for (int attempt = 0; attempt < 2; attempt++) {
+      if (fd < 0) {
+        fd = connect_tcp(pu.host, pu.port, timeout_ms, what, vm);
+      }
+      bool sent =
+          send_all_socket(vm, fd, req.data, req.len, timeout_ms);
+      keep_alive = false;
+      if (sent) {
+        got = recv_http_response(vm, fd, timeout_ms, &raw, &keep_alive);
+      } else {
+        got = false;
+      }
+      if (got && raw.len > 0) {
+        break;
+      }
+      close_fd_quiet(fd);
+      fd = -1;
+      raw.len = 0;
+      keep_alive = false;
+      if (!reused || attempt >= 1) {
+        got = false;
+        break;
+      }
+      reused = false;
+    }
     free(req.data);
-    bool got = sent && recv_http_response(vm, fd, timeout_ms, &raw);
-    close(fd);
+    if (got && fd >= 0) {
+      if (keep_alive) {
+        http_pool_put(vm, pu.host, pu.port, fd);
+      } else {
+        close_fd_quiet(fd);
+      }
+    } else if (fd >= 0) {
+      close_fd_quiet(fd);
+    }
     if (!got) {
       free(raw.data);
       parsed_url_free(&pu);

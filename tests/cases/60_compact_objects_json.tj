@@ -1,0 +1,40 @@
+// Compact 1..2-field fixed-shape object layout (keys packed in the header),
+// legacy inline layout for >2 fields, GC relocation, and JSON fast paths.
+let oa = {x: 1};
+let ob = {x: 2, y: 3};
+let oc = {x: 4, y: 5, z: 6, w: 7};
+ob.y = 30;
+print(len(oa), oa.x, len(ob), ob.x, ob.y, len(oc), oc.z, oc.w);
+print(json_stringify({left: 12, right: -34}));
+
+let src = {p: 1, q: 2, r: 3};
+let {p, r} = src;
+let merged = object_merge({a: 1, b: 2}, {b: 2, c: 3});
+print(p, r, json_stringify(merged));
+
+// Exercise compact single/two-field objects across compacting GC cycles.
+let keep = [];
+let i = 0;
+while (i < 400) {
+  keep = append(keep, {left: i, right: i + 1});
+  keep = append(keep, {only: i});
+  i = i + 1;
+}
+let acc = 0;
+foreach (o in keep) {
+  if (len(o) == 2) {
+    acc = acc + o.left + o.right;
+  } else {
+    acc = acc + o.only;
+  }
+}
+print(len(keep), acc, keep[0].left, keep[799].only);
+
+// Escaped and unescaped strings, integer numbers, >64-byte C strings and
+// fast integer JSON formatting.
+let js = json_parse("{\"n\":123,\"neg\":-45,\"s\":\"plain\",\"e\":\"a\\nb\\\"c\\\\d\"}");
+print(json_stringify(js));
+let arr = json_parse("[1,2,3,4,5]");
+print(json_stringify(arr), len(arr));
+let long = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghij";
+print(len(long), json_stringify(long));

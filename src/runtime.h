@@ -80,6 +80,41 @@ static inline uint32_t hj_count(uint32_t header) {
   return header & HJ_DATA_MASK;
 }
 
+/*
+ * Compact fixed-shape small-object encoding for HJ_OBJECT.  When a program
+ * has at most 4096 distinct keys, 1..2 field objects pack up to two 12-bit
+ * key ids directly into the header payload:
+ *
+ *   bit 26       compact flag
+ *   bits 25..24  field count (0..2)
+ *   bits 23..12  key 0
+ *   bits 11..0   key 1
+ *
+ * Only values follow the header (header + count cells = 8 B for one field,
+ * 12 B for two fields instead of the legacy 12 B / 16 B layout).
+ */
+#define HJ_OBJECT_COMPACT 0x04000000u
+#define HJ_OBJECT_COMPACT_KEY_BITS 12u
+#define HJ_OBJECT_COMPACT_MAX_KEYS 4096u
+
+static inline bool hj_object_compact(uint32_t header) {
+  return (header & HJ_OBJECT_COMPACT) != 0;
+}
+
+static inline uint32_t hj_object_field_count(uint32_t header) {
+  if (hj_object_compact(header)) {
+    return (header >> 24) & 3u;
+  }
+  return hj_count(header);
+}
+
+static inline uint32_t hj_object_value_offset(uint32_t header) {
+  if (hj_object_compact(header)) {
+    return 1u;
+  }
+  return 1u + (hj_count(header) + 1u) / 2u;
+}
+
 static inline uint32_t hj_string_words(uint32_t len) {
   return 1u + (len + 3u) / 4u;
 }
@@ -186,6 +221,7 @@ enum {
   TJ_RT_HELPER_RAW_FUSED_SET,
   TJ_RT_HELPER_MAKE_NUMBER_RAW,
   TJ_RT_HELPER_ASM_RESULT,
+  TJ_RT_HELPER_FAST_DEOPT_UNBOXED,
   TJ_RT_HELPER_COUNT
 };
 
@@ -455,6 +491,8 @@ struct VM {
   TjFiber *current;
   TjFiber *gc_temp_fiber;
   bool force_direct_call;
+  void *fiber_cstack_pool[4];
+  uint32_t fiber_cstack_pool_count;
 
   /* Async task scheduler + event loop (lazily allocated). */
   uint32_t *async_ready;
@@ -497,6 +535,8 @@ struct VM {
 
   /* Lazily allocated C FFI symbol/library cache (NULL for non-FFI programs). */
   void *ffi_state;
+  /* Lazily allocated persistent HTTP/1.1 connection pool. */
+  void *http_state;
 
   /* Lazily allocated real-pthread registry and worker entry bypass state. */
   void *pthread_state;
@@ -535,6 +575,7 @@ int tj_vm_async_drain(VM *vm, bool has_timeout, uint64_t timeout_ms);
 void tj_vm_collect(VM *vm);
 void tj_vm_get_stats(VM *vm, TjStats *stats);
 const char *tj_vm_error(const VM *vm);
+void tj_release_allocator_pages(void);
 
 void vm_fail(VM *vm, const char *fmt, ...)
     __attribute__((noreturn, format(printf, 2, 3)));
@@ -579,6 +620,10 @@ TjValue tj_rt_deopt(VM *vm, uint32_t fid, uint32_t pc_rel,
 TjValue tj_rt_fast_deopt(VM *vm, uint32_t fid, uint32_t pc_rel,
                          TjValue *native_slots, uint32_t nregs,
                          uint32_t root_idx);
+TjValue tj_rt_fast_deopt_unboxed(VM *vm, uint32_t fid, uint32_t pc_rel,
+                                 int32_t *native_slots, uint32_t nregs,
+                                 uint32_t root_idx, uint64_t wrapper_mask,
+                                 uint64_t bool_mask);
 uint32_t tj_rt_fast_push_root(VM *vm, TjValue wrapper);
 uint8_t *tj_vm_feedback(VM *vm, uint32_t fid, bool create);
 
@@ -633,6 +678,8 @@ int heap_kind_of(VM *vm, TjValue value);
 uint32_t heap_array_len(VM *vm, TjValue value);
 TjValue *heap_array_data(VM *vm, TjValue value);
 uint32_t heap_object_len(VM *vm, TjValue value);
+uint32_t heap_object_key_at(VM *vm, TjValue object, uint32_t index);
+TjValue *heap_object_values(VM *vm, TjValue object, uint32_t *count);
 bool heap_object_get(VM *vm, TjValue object, uint32_t key, TjValue *out);
 bool heap_object_set(VM *vm, TjValue object, uint32_t key, TjValue value);
 bool heap_map_view(VM *vm, TjValue value, uint32_t *pairs, TjValue **data);

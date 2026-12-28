@@ -1,0 +1,21 @@
+// Reuse pooled 64 KiB fiber C stacks across many completed coroutines.
+coroutine fn gen(n) {
+  let i = 0;
+  while (i < n) {
+    yield i;
+    i = i + 1;
+  }
+  return n;
+}
+
+let total = 0;
+let rep = 0;
+while (rep < 100) {
+  let c = gen(3);
+  total = total + resume(c);
+  total = total + resume(c);
+  total = total + resume(c);
+  total = total + resume(c);
+  rep = rep + 1;
+}
+print("pool", total);

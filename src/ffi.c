@@ -549,6 +549,7 @@ TjValue ffi_call_extern(VM *vm, uint32_t exidx, uint32_t arg_base,
   uint64_t fp[8] = {0};
   uint32_t ngp = 0;
   uint32_t nfp = 0;
+  char small_cstr[TJ_FFI_MAX_ARGS][64];
   char *temp_cstr[TJ_FFI_MAX_ARGS];
   memset(temp_cstr, 0, sizeof(temp_cstr));
   for (uint32_t i = 0; i < ex->nargs; i++) {
@@ -589,14 +590,20 @@ TjValue ffi_call_extern(VM *vm, uint32_t exidx, uint32_t arg_base,
         const uint8_t *sb = NULL;
         uint32_t sl = 0;
         if (heap_string_view(vm, v, &sb, &sl)) {
-          char *dup = malloc((size_t)sl + 1u);
-          if (!dup) {
-            vm_fail(vm, "out of memory converting cstr argument");
+          if (sl < sizeof(small_cstr[i])) {
+            if (sl) memcpy(small_cstr[i], sb, sl);
+            small_cstr[i][sl] = '\0';
+            word = (uint64_t)(uintptr_t)small_cstr[i];
+          } else {
+            char *dup = malloc((size_t)sl + 1u);
+            if (!dup) {
+              vm_fail(vm, "out of memory converting cstr argument");
+            }
+            memcpy(dup, sb, sl);
+            dup[sl] = '\0';
+            temp_cstr[i] = dup;
+            word = (uint64_t)(uintptr_t)dup;
           }
-          if (sl) memcpy(dup, sb, sl);
-          dup[sl] = '\0';
-          temp_cstr[i] = dup;
-          word = (uint64_t)(uintptr_t)dup;
         } else {
           word = ffi_value_bits(vm, v, "extern call argument");
         }
@@ -631,14 +638,20 @@ TjValue ffi_call_extern(VM *vm, uint32_t exidx, uint32_t arg_base,
             const uint8_t *sb = NULL;
             uint32_t sl = 0;
             heap_string_view(vm, v, &sb, &sl);
-            char *dup = malloc((size_t)sl + 1u);
-            if (!dup) {
-              vm_fail(vm, "out of memory converting ptr argument");
+            if (sl < sizeof(small_cstr[i])) {
+              if (sl) memcpy(small_cstr[i], sb, sl);
+              small_cstr[i][sl] = '\0';
+              word = (uint64_t)(uintptr_t)small_cstr[i];
+            } else {
+              char *dup = malloc((size_t)sl + 1u);
+              if (!dup) {
+                vm_fail(vm, "out of memory converting ptr argument");
+              }
+              memcpy(dup, sb, sl);
+              dup[sl] = '\0';
+              temp_cstr[i] = dup;
+              word = (uint64_t)(uintptr_t)dup;
             }
-            if (sl) memcpy(dup, sb, sl);
-            dup[sl] = '\0';
-            temp_cstr[i] = dup;
-            word = (uint64_t)(uintptr_t)dup;
           } else {
             word = ffi_value_bits(vm, v, "extern call argument");
           }
@@ -651,7 +664,9 @@ TjValue ffi_call_extern(VM *vm, uint32_t exidx, uint32_t arg_base,
   }
   uint64_t ret_gp = 0;
   uint64_t ret_fp = 0;
-  fflush(NULL);
+  if (vm->out) {
+    fflush(vm->out);
+  }
 #if defined(__aarch64__)
   tj_ffi_call_arm64(fn, gp, fp, &ret_gp, &ret_fp);
 #else

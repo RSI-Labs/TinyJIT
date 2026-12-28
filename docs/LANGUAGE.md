@@ -372,9 +372,11 @@ parallel foreach (let x in [1, 2, 3]) {
 }
 ```
 
-`parallel` may only precede `for`/`foreach`. Current single-VM implementation
-executes deterministically in order and keeps a parallel hint; do not treat
-ordinary shared heap variables as cross-thread shared state.
+`parallel` may only precede `for`/`foreach`. Parallel-safe bodies (no
+break/continue/print/outer ordinary mutation; atomic handles and raw memory are
+shared) are outlined into closures and dispatched as isolated worker-VM jobs on
+the pthread worker pool, then joined. Other bodies execute deterministically in
+order. Ordinary shared heap variables are never shared across workers.
 
 ## 6. Functions, Lambdas and Closures
 
@@ -665,7 +667,7 @@ move and reclaim them. To hand large buffers to C, avoid GC scanning/allocation
 overhead, or manually control lifetime, use **non-GC raw memory**:
 
 ```text
-raw_alloc<i32>(n)              // calloc n zeroed T, returns raw_slice<T>
+raw_alloc<i32>(n)              // n zeroed T (calloc / large anonymous mmap), returns raw_slice<T>
 raw_null<i32>()                // null raw_ptr<T>
 raw_ptr_of(slice)              // raw_slice<T> -> raw_ptr<T>
 raw_slice_of(ptr, len)         // raw_ptr<T> + length -> raw_slice<T>
@@ -713,7 +715,7 @@ raw_free_memory(s);
 
 Memory model and limits:
 
-- `raw_alloc<T>(n)` uses host `calloc` non-moving, non-GC-scanned memory;
+- `raw_alloc<T>(n)` uses host zeroed non-moving, non-GC-scanned memory (`calloc`, or anonymous `mmap` for >= 256 KiB);
   `raw_slice<T>`/`raw_ptr<T>` values are still 4 B `TjValue`, wrapper on GC heap
   takes 4 cells (16 B: header, raw marker, 64-bit address). Moving wrapper updates
   references only, never rewrites underlying malloc address, so raw pointers do
@@ -1675,8 +1677,8 @@ array, object, Map or module field for shared mutable state across calls.
 - `break` exits nearest loop, `continue` goes to next iteration (`for` runs
   update);
 - Loop variable/body have block scope;
-- `parallel` loops currently execute deterministically in order with parallel
-  marker.
+- `parallel` loops execute in parallel for safe bodies and otherwise fall back
+  to deterministic sequential order; the parallel marker is retained.
 
 ### 18.7 Assignment
 
@@ -1751,13 +1753,13 @@ variable value can be reassigned with `=`.
 - GC is non-moving mark-sweep + defrag/young-gen; closure captures, fiber stacks,
   module objects, root stack are roots;
 - `raw_ptr`/`raw_slice` wrapper 4 cells (16 B) on GC heap; address fields stored
-  as ordinary integers not scanned; `raw_alloc` memory from host `calloc`, GC
+  as ordinary integers not scanned; `raw_alloc` memory comes from the host (`calloc`/large anonymous `mmap`), GC
   never moves/scans/auto-frees; caller must `raw_free_memory` once, no double
   free;
 - Yield/try etc. translation failure falls back interpreter, language result
   unchanged;
-- `parallel for/foreach` no parallel scheduling guarantee; only `pthread` model
-  truly runs in parallel with isolated VMs.
+- `parallel for/foreach` truly run safe bodies in parallel through the isolated-VM
+  pthread worker pool; unsafe bodies keep deterministic sequential execution.
 
 ## 20. Concurrency and FFI Semantics
 
@@ -2030,7 +2032,7 @@ float32_array, float64_array
 
 | Function | Description |
 | --- | --- |
-| `raw_alloc<T>(n)` | `calloc` n zeroed T, returns `raw_slice<T>`; T concrete numeric, n >= 0 |
+| `raw_alloc<T>(n)` | allocate n zeroed T (`calloc` or anonymous `mmap` for >= 256 KiB), returns `raw_slice<T>`; T concrete numeric, n >= 0 |
 | `raw_null<T>()` | null `raw_ptr<T>` (address 0) |
 | `raw_ptr_of(slice)` | `raw_slice<T>` -> `raw_ptr<T>`, no length |
 | `raw_slice_of(ptr, len)` | `raw_ptr<T>` + non-negative length -> `raw_slice<T>` |
@@ -2130,8 +2132,8 @@ Zygote IPC protocol v1, output/error/exit semantics identical to
 - Mandatory static type checking/inference always on (see 9.1.1); dynamic
   boundaries (`any`/unknown) keep runtime checks; no full Hindley-Milner generic
   syntax; unannotated params conflicting across call sites widen to dynamic `any`;
-- `parallel for/foreach` currently single-VM sequential with hint; no automatic
-  multi-core;
+- `parallel for/foreach` parallelize parallel-safe bodies through the worker pool;
+  other bodies remain single-VM sequential;
 - Each fiber fixed 64 KiB native C stack; no preemptive scheduling; infinite loop
   doesn't yield automatically;
 - Closure capture is snapshot-style, each closure own capture slot; no shared

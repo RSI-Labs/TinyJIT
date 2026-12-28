@@ -20,10 +20,11 @@ also provides three levels of concurrency:
   through global atomic/mutex/cond handles.
 
 `async/await` remains **single-VM, single-OS-thread and non-preemptive**:
-CPU-bound tasks block other tasks in the same event loop. Use `pthread` or child
-processes for multi-core work. `parallel for` / `parallel foreach` remain
-deterministically sequential with a parallel hint; they do not pretend to be
-shared-heap multithreading.
+CPU-bound tasks block other tasks in the same event loop. Use `pthread`, child
+processes, or `parallel for` / `parallel foreach` for multi-core work. Parallel
+loops dispatch isolated worker-VM jobs through the per-VM pthread worker pool
+when the body is parallel-safe; mutable shared state must use atomic handles or
+raw non-GC memory.
 
 `raw_ptr<T>` / `raw_slice<T>` (aliases `raw_memory_ptr<T>` /
 `raw_memory_slice<T>`) provide raw memory views not managed by GC. Fibers/tasks in
@@ -187,9 +188,11 @@ let c = pthread_spawn(worker, [1000, counter]); // arbitrary function value + ar
 print(pthread_join(a), join(b), join(c), atomic_load(counter));
 ```
 
-- Each worker creates an independent `VM`, heap, GC, value stack and function
-  metadata clone; it shares the Program's read-only bytecode/constant bytes/name
-  table; default pthread stack is 1 MiB. Workers can independently run JIT code.
+- Each VM lazily maintains a **pthread worker pool**: spawned jobs are assigned to
+  an idle pooled thread when available, otherwise a new 1 MiB-stack worker is
+  created. A job still creates an independent `VM`, heap, GC, value stack and
+  function metadata clone; it shares the Program's read-only bytecode/constant
+  bytes/name table. Workers can independently run JIT code.
 - Arguments, closure captures, arrays, Maps, objects and structs are deep-copied
   when creating a thread and when joining the return value (up to 64 levels);
   ordinary heap objects are not shared. Cross-thread array modification should use
@@ -246,14 +249,23 @@ Current semantics:
 1. Fully parses `parallel for`, `parallel foreach`, `parallel for (let x in arr)`
    and the parenthesis-free `parallel foreach x in arr`.
 2. `break`/`continue`/loop block scope follow ordinary loops.
-3. Iterations execute in deterministic order in the current fiber; shared
-   variable/array updates are predictable and need no locks.
-4. The compiler records a parallel hint in function metadata `reserved` for a
-   future scheduler/independent worker.
+3. For a **parallel-safe** body (no `break`/`continue`/`return`/`yield`/`await`,
+   no `print` or mutating builtin calls, no mutation of outer ordinary
+   variables/arrays/objects; reads of captured values, local computations,
+   atomic handles, user-function calls and writes through outer `raw_ptr`/
+   `raw_slice` bindings are allowed), the compiler outlines the body into a
+   closure, creates a fixed result-handle array, submits one closure job per
+   iteration through the pthread worker pool, then joins all handles. Atomic
+   handles and raw addresses remain shared across worker VMs; ordinary heap
+   values are copied per worker, so use atomic state or raw memory for results.
+4. Loops that mutate outer ordinary variables, print, break/continue, or use
+   unsupported constructs keep the deterministic sequential in-fiber fallback.
+5. The function still records a parallel hint in `reserved`.
 
-Real parallelism uses isolated-VM `pthread` workers or POSIX child processes.
-Sharing one packed heap/moving GC would require a stop-the-world/locking protocol
-that conflicts with the current memory-first design.
+Real parallelism uses the reusable isolated-VM `pthread` worker pool (or POSIX
+child processes). Sharing one packed heap/moving GC would require a
+stop-the-world/locking protocol that conflicts with the current memory-first
+design.
 
 ## Runtime Implementation
 
@@ -436,8 +448,10 @@ frames and JIT native frames can resume after suspension.
 Memory cost:
 
 - Each active/suspended fiber has a fixed **64 KiB native C stack**
-  (`TJ_FIBER_CSTACK_BYTES`); this is the cost of stackful fiber suspend/resume at
-  arbitrary depth and the main memory source for many concurrent async tasks;
+  (`TJ_FIBER_CSTACK_BYTES`); completed fibers return their stack to a bounded
+  per-VM pool (up to 4 stacks) for reuse, and excess stacks are freed. This is
+  the cost of stackful fiber suspend/resume at arbitrary depth and the main
+  memory source for many concurrent async tasks;
 - Value stack starts with at least 32 4 B slots (128 B), grows ~1.33x on demand;
 - `HJ_FIBER` handle is fixed 2 cells (header + fiber index) = 8 B in the packed
   heap;
@@ -551,8 +565,9 @@ child.
   checking or auto-free; `raw_ptr` indexing has no bounds check, `raw_slice`
   checks only declared length; double free/dangling pointers/wrong length are
   caller responsibilities.
-- `parallel for/foreach` still execute in order and keep a hint; `thread`
-  containing `yield` remains a cooperative fiber and cannot use multiple cores.
+- `parallel for/foreach` run truly in parallel on the worker pool for safe bodies
+  and fall back to deterministic sequential order otherwise; `thread` containing
+  `yield` remains a cooperative fiber and cannot use multiple cores.
 - GC reclaims unreachable fiber resources; a finished fiber still referenced by
   a handle keeps only result/error metadata (C stack and value stack were freed
   on completion).

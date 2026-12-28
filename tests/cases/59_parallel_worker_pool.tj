@@ -1,0 +1,33 @@
+// True parallel loops dispatch isolated worker-VM jobs through the pthread
+// worker pool. Atomic handles and raw memory addresses remain shared, while
+// loops that mutate ordinary captured variables fall back to sequential
+// execution for deterministic semantics.
+let c = atomic(0);
+parallel for (let i = 0; i < 200; i = i + 1) {
+  atomic_add(c, 1);
+}
+print("atomic", atomic_load(c));
+
+let buf: raw_slice<int> = raw_alloc<int>(128);
+parallel for (let i = 0; i < 100; i = i + 1) {
+  buf[i] = i * 3 - 7;
+}
+let sum = 0;
+let i = 0;
+while (i < 100) {
+  sum = sum + buf[i];
+  i = i + 1;
+}
+print("raw", buf[0], buf[99], sum);
+
+parallel foreach (let x in [1, 2, 3, 4, 5]) {
+  atomic_add(c, x);
+}
+print("foreach", atomic_load(c));
+
+let seq = 0;
+parallel for (let j = 0; j < 4; j = j + 1) {
+  seq = seq + j;
+}
+print("seq", seq);
+raw_free_memory(buf);
