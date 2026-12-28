@@ -459,6 +459,32 @@ fi
 kill "$HTTP_PID" 2>/dev/null || true
 HTTP_PID=""
 
+# A failed __enter__ skips __exit__. Restore the missing script and retry.
+if ! python3 -B - "$TMP" <<'PY'
+import shutil
+import sys
+from pathlib import Path
+from examples.agent_supervisor import TinyJitZygoteSupervisor
+
+app = Path(sys.argv[1]) / "retry.tj"
+supervisor = TinyJitZygoteSupervisor(app)
+try:
+    try:
+        with supervisor:
+            raise AssertionError("missing script unexpectedly started")
+    except RuntimeError as exc:
+        assert app.name in str(exc), exc
+    assert not Path(supervisor.socket_path).parent.exists()
+    shutil.copyfile("tests/zygote_app.tj", app)
+    stdout, result = supervisor.call("add_task", int_args=[5])
+    assert (stdout, result) == (b"", b"15"), (stdout, result)
+finally:
+    supervisor.stop()
+PY
+then
+  fail "zygote supervisor startup cleanup and retry failed"
+fi
+
 # Zygote prewarmed parent + fork-per-task smoke test.
 ZYGOTE_SOCK="$TMP/zygote.sock"
 "$TJ" --jit-threshold 4 --zygote "$ZYGOTE_SOCK" tests/zygote_app.tj \
