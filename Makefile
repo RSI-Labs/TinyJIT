@@ -7,6 +7,10 @@ LDFLAGS ?=
 SIZE_LDFLAGS ?=
 LDLIBS ?= -lm
 THREAD_FLAGS ?= -pthread
+SAN_CFLAGS ?= -std=c11 -O1 -g -DNDEBUG -Wall -Wextra -Werror \
+	-fsanitize=address,undefined -fno-sanitize=function \
+	-fno-omit-frame-pointer
+SAN_LDFLAGS ?= -fsanitize=address,undefined
 IPC_CLI := tinyjit-ipc-cli
 IPC_CLI_CFLAGS ?= -std=c11 -Os -DNDEBUG -Wall -Wextra -Werror \
 	-fno-asynchronous-unwind-tables -fno-unwind-tables -fomit-frame-pointer
@@ -17,7 +21,7 @@ OBJ := $(SRC:.c=.o)
 CACHE_TEST := tests/test_module_cache
 CACHE_TEST_OBJ := $(filter-out src/main.o,$(OBJ))
 
-.PHONY: all test clean ipc-cli
+.PHONY: all test clean ipc-cli sanitize
 
 all: tj $(IPC_CLI)
 
@@ -44,6 +48,16 @@ endif
 
 test: tj $(IPC_CLI) $(CACHE_TEST)
 	./tests/run.sh
+
+# UBSAN's 'function' check reads type-hash metadata before indirect call
+# targets; JIT code lives in raw mmap pages and has no such metadata, so it
+# must be disabled for sanitizer builds.
+sanitize:
+	$(MAKE) clean
+	$(MAKE) CC=clang CFLAGS="$(SAN_CFLAGS)" LDFLAGS="$(SAN_LDFLAGS)" \
+		tj $(IPC_CLI) $(CACHE_TEST)
+	ASAN_OPTIONS=detect_leaks=0 \
+	UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./tests/run.sh
 
 $(CACHE_TEST): tests/test_module_cache.c $(CACHE_TEST_OBJ)
 	$(CC) $(CFLAGS) $(SIZE_CFLAGS) $(THREAD_FLAGS) tests/test_module_cache.c \

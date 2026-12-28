@@ -23,6 +23,14 @@ jobs:
       - name: Test
         run: make test CC=${{ matrix.cc }}
 
+  linux-arm64-sanitizers:
+    name: Linux arm64 (ASAN+UBSAN)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sanitizer test
+        run: make sanitize
+
   macos-arm64:
     name: macOS arm64 (clang)
     runs-on: macos-latest
