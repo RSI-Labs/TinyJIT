@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-arm64:
+    name: Linux arm64 (${{ matrix.cc }})
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make -j"$(nproc)" CC=${{ matrix.cc }}
+      - name: Test
+        run: make test CC=${{ matrix.cc }}
+
+  macos-arm64:
+    name: macOS arm64 (clang)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make -j"$(sysctl -n hw.ncpu)" CC=clang
+      - name: Test
+        run: make test CC=clang

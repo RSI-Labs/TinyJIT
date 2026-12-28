@@ -62,13 +62,11 @@ void tj_jit_init_vm(VM *vm) {
 
 #if defined(__aarch64__)
 
-static bool apple_write_protect_supported(void) {
 #if TJ_APPLE_MAP_JIT
+static bool apple_write_protect_supported(void) {
   return pthread_jit_write_protect_supported_np() != 0;
-#else
-  return false;
-#endif
 }
+#endif
 
 static void jit_make_writable(JitChunk *chunk) {
 #if TJ_APPLE_MAP_JIT

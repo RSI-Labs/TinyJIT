@@ -1,4 +1,5 @@
-CC ?= clang
+# Default to the system C compiler (cc); override with `make CC=clang`.
+CC ?= cc
 CFLAGS ?= -std=c11 -Oz -DNDEBUG -Wall -Wextra -Werror
 SIZE_CFLAGS ?= -ffunction-sections -fdata-sections \
 	-fno-asynchronous-unwind-tables -fno-unwind-tables

@@ -31,7 +31,7 @@ TjCtx *tj_ctx_empty(void) {
 
 TjCtx *tj_ctx_create(TjCtxEntry fn, void *arg, void *stack,
                      size_t stack_size) {
-  TjCtx *ctx = calloc(1, sizeof(TjCtx));
+  TjCtx *volatile ctx = calloc(1, sizeof(TjCtx));
   if (!ctx) {
     return NULL;
   }

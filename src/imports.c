@@ -1,3 +1,5 @@
+#define _DEFAULT_SOURCE 1
+
 #include "imports.h"
 
 #include <errno.h>
@@ -1364,8 +1366,8 @@ static bool preprocess_rec(ImpCtx *ctx, const char *src, size_t len,
                                    "expected imported name")) {
               return false;
             }
-            snprintf(bind_local[nbind], sizeof(bind_local[nbind]), "%s",
-                     bind_orig[nbind]);
+            memcpy(bind_local[nbind], bind_orig[nbind],
+                   sizeof(bind_local[nbind]));
             skip_ws(src, len, &j);
             if (j + 2 <= len && memcmp(src + j, "as", 2) == 0 &&
                 (j + 2 == len || !ident_char(src[j + 2]))) {
