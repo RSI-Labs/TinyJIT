@@ -21,6 +21,7 @@ static int32_t net_arg_int(VM *vm, uint32_t base, uint32_t index,
 }
 
 static void socket_options(int fd) {
+  (void)fd;
 #ifdef SO_NOSIGPIPE
   int one = 1;
   setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));

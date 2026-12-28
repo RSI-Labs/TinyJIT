@@ -1489,8 +1489,13 @@ static void fiber_entry(void *arg) {
     } else {
       f->has_error_value = false;
     }
-    snprintf(f->error, sizeof(f->error), "%s",
-             vm->error[0] ? vm->error : "async task failed");
+    const char *failure = vm->error[0] ? vm->error : "async task failed";
+    size_t failure_len = strlen(failure);
+    if (failure_len >= sizeof(f->error)) {
+      failure_len = sizeof(f->error) - 1;
+    }
+    memcpy(f->error, failure, failure_len);
+    f->error[failure_len] = '\0';
     vm->failed = false;
     vm->error[0] = '\0';
     vm->exc_depth = 0;
@@ -7203,13 +7208,13 @@ static bool interp_try_osr(VM *vm, uint32_t fid, uint32_t frame_base,
 }
 
 static TjValue interp_exec_at(VM *vm, uint32_t fid, uint32_t frame_base,
-                              uint32_t start_pc) {
+                              volatile uint32_t start_pc) {
   const Program *p = vm->prog;
   const TjFunc *fn = &p->funcs[fid];
   const uint8_t *code = p->code;
   uint32_t pc = start_pc;
   const uint32_t end = fn->code_off + fn->code_len;
-  uint32_t osr_backedges = 0;
+  volatile uint32_t osr_backedges = 0;
 
   while (pc < end) {
     const uint32_t *regs = vm->stack + frame_base;
@@ -7307,7 +7312,7 @@ static TjValue interp_exec_at(VM *vm, uint32_t fid, uint32_t frame_base,
           TjValue osr_result;
           uint32_t target_rel = target - fn->code_off;
           if (interp_try_osr(vm, fid, frame_base, target_rel,
-                             osr_backedges, &osr_result)) {
+                             (uint32_t)osr_backedges, &osr_result)) {
             return osr_result;
           }
         }
@@ -7325,7 +7330,7 @@ static TjValue interp_exec_at(VM *vm, uint32_t fid, uint32_t frame_base,
           TjValue osr_result;
           uint32_t target_rel = target - fn->code_off;
           if (interp_try_osr(vm, fid, frame_base, target_rel,
-                             osr_backedges, &osr_result)) {
+                             (uint32_t)osr_backedges, &osr_result)) {
             return osr_result;
           }
         }

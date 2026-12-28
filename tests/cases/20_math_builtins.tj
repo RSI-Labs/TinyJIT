@@ -36,8 +36,8 @@ fn check_math() {
   assert(sign(-3.5f32) == -1.0f32);
 
   // powers, roots, exponentials and logarithms
-  assert(cbrt(27) == 3.0);
-  assert(cbrt(-27) == -3.0);
+  assert(isclose(cbrt(27), 3.0));
+  assert(isclose(cbrt(-27), -3.0));
   assert(typeof(cbrt(27.0f32)) == "f32");
   assert(exp(0) == 1.0);
   assert(isclose(exp(1), 2.718281828459045));

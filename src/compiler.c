@@ -1870,7 +1870,7 @@ static int binary_prec(TokKind kind, BOp *out) {
 static Expr *parse_binary(Parser *p, int min_prec) {
   Expr *lhs = parse_unary(p);
   for (;;) {
-    BOp op;
+    BOp op = BOP_ADD;
     int prec = binary_prec(p->tok.kind, &op);
     if (prec == 0 || prec < min_prec) {
       break;
@@ -12652,7 +12652,7 @@ static bool tc_check_program(AstProgram *ast, char *error,
   tc.err = error;
   tc.errcap = error_cap;
   tc.ast = ast;
-  bool ok = false;
+  volatile bool ok = false;
   if (setjmp(tc.jb) == 0) {
     tc_build(&tc);
     for (int i = 0; i < 6; i++) {
@@ -12704,9 +12704,9 @@ static Program *tj_compile_core(const char *source, size_t length,
     arena_free(&parser.arena);
     return NULL;
   }
-  bool dynamic_objects = ast_uses_dynamic_object_keys(&ast);
+  volatile bool dynamic_objects = ast_uses_dynamic_object_keys(&ast);
 
-  Program *p = calloc(1, sizeof(*p));
+  Program *volatile p = calloc(1, sizeof(*p));
   if (!p) {
     arena_free(&parser.arena);
     if (error && error_cap) {
