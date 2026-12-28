@@ -24,16 +24,29 @@ class TinyJitZygoteSupervisor:
         self.tj_bin = str(tj_bin or (ROOT / "tj"))
         self.startup_timeout = startup_timeout
         self.server_args = list(server_args)
-        self._workdir = tempfile.mkdtemp(prefix="tj-agent-")
-        self.socket_path = os.path.join(self._workdir, "zygote.sock")
-        self._stderr_path = os.path.join(self._workdir, "zygote.stderr")
+        self._prepare_workdir()
         self._stderr = None
         self._proc = None
         self.client = None
 
+    def _prepare_workdir(self):
+        self._workdir = tempfile.mkdtemp(prefix="tj-agent-")
+        self.socket_path = os.path.join(self._workdir, "zygote.sock")
+        self._stderr_path = os.path.join(self._workdir, "zygote.stderr")
+
     def start(self):
         if self._proc is not None:
             return self
+        if self._workdir is None:
+            self._prepare_workdir()
+        try:
+            return self._start()
+        except BaseException:
+            # __exit__ won't run if startup fails inside __enter__.
+            self.stop()
+            raise
+
+    def _start(self):
         self._stderr = open(self._stderr_path, "wb")
         cmd = [self.tj_bin, *self.server_args, "--zygote",
                self.socket_path, self.app_path]
@@ -52,7 +65,6 @@ class TinyJitZygoteSupervisor:
                     f"TinyJIT zygote exited early ({self._proc.returncode}):\n{err}"
                 )
             if time.monotonic() >= deadline:
-                self.stop()
                 raise TimeoutError("TinyJIT zygote did not create socket")
             time.sleep(0.02)
         os.chmod(self._workdir, 0o700)
@@ -84,7 +96,9 @@ class TinyJitZygoteSupervisor:
         if self._stderr is not None:
             self._stderr.close()
             self._stderr = None
-        shutil.rmtree(self._workdir, ignore_errors=True)
+        if self._workdir is not None:
+            shutil.rmtree(self._workdir, ignore_errors=True)
+            self._workdir = None
 
     def __enter__(self):
         return self.start()
